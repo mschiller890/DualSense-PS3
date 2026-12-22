@@ -1,108 +1,64 @@
-# Arquitetura
+# Native v2 architecture
 
-## A decisão central
+The tested path uses the PS3's native HID gamepad driver. It does not create
+an LDD/virtual pad or depend on a plugin injected into each game.
 
-O projeto começou com a arquitetura errada e levou muitas iterações para chegar
-na certa. Vale registrar as duas, porque entender por que a primeira não podia
-funcionar é o que justifica a segunda.
+## VSH plugin
 
-### O que não funciona: pad virtual (LDD)
+`src/main.c` selects `MODE = NATIVE`, loads the kernel payloads through Cobra,
+and runs `native_poll()`. `src/native.c` handles the physical PS state and
+persists paired controller addresses. The native path does not install the
+legacy input hooks or fall back to a virtual pad if loading fails.
 
-A ideia natural é criar um controle virtual conformante e esperar que o jogo
-fale com ele. É o que o PS3xPAD faz, e o que este projeto fez por muito tempo.
+The current SPRX is an existing patched binary retained unchanged for v2.
+Its loader expects the exact layouts in `src/kernel/ds5k.h`; recompiling a
+payload does not automatically update those expectations.
 
-**Não pode funcionar para jogos que exigem controle oficial.** Um pad LDD sempre
-reporta `device_type = CELL_PAD_DEV_TYPE_LDD` (5). Nunca `STANDARD` (0). Um jogo
-que checa o tipo reprova qualquer pad virtual, de qualquer plugin, sempre. Medido
-no console: pedindo capacidade `0x1F` o sistema concede `0x07` (conformidade,
-pressão e sixaxis) e o tipo permanece `5`, imutável.
+## ds5k payload
 
-Adaptadores de hardware passam porque **são** um DualShock 3 aos olhos do
-console — VID `054C:0268`, descritor HID e formato de relatório do DS3, adotados
-pelo driver do próprio firmware. Nenhum plugin pode fazer isso.
+Hooks report, ioctl and read slots in the HID gamepad device vtable:
 
-### O que funciona: responder a pergunta de dentro do jogo
-
-Se o jogo pergunta "esse controle é oficial?" e nós estamos dentro do processo
-dele, podemos responder. O `ds45pad_game.sprx` intercepta `cellPadGetInfo2` e
-reporta `device_type = 0` com conformidade total.
-
-Isso compra o mesmo resultado que o adaptador, sem hardware. É o que o
-"compatibility mode" do PS3xPAD tentava obter remendando o jogo — interceptar a
-API é muito menos invasivo.
-
-E, no mesmo hook, `cellPadGetData` recebe a correção da curva dos analógicos.
-Funciona sobre qualquer controle que chegue ao jogo, porque nunca toca em
-identidade de dispositivo.
-
----
-
-## Como o desvio funciona
-
-Em PowerPC64 ELFv1 um ponteiro de função **é** o endereço de um descritor de
-duas palavras `{ponto de entrada, TOC}`. Todo módulo que importa uma função
-aponta para o **mesmo** descritor na biblioteca exportadora. Sobrescrever essas
-duas palavras redireciona o processo inteiro.
-
-```c
-uint32_t *opd = (uint32_t *)cellPadGetData;   /* o descritor */
-saved[0] = opd[0];  saved[1] = opd[1];
-opd[0] = hook[0];   opd[1] = hook[1];        /* e pronto */
-```
-
-Sem percorrer tabelas, sem NID, sem depender de onde o processo está carregado.
-Chamar o original é chamar através de `saved`, que é um descritor válido.
-
-**Confirmado por medição:** o descritor de `cellPadGetData` ficou em `0x00AA0728`
-e o meu módulo (9 KB) em `0x00C400C4` — ~1,6 MB de distância, ou seja é o
-descritor compartilhado dentro do `sys_io`, não um thunk local.
-
-A primeira tentativa percorria a tabela de imports a partir de
-`*(uint32_t *)0x1008C + 0x984`, deslocamento herdado dos plugins de VSH
-publicados. Isso **só** resolve no processo da VSH; num processo de jogo o
-0x10000 é o ELF do EBOOT. As guardas de faixa que eu havia posto salvaram o
-console: retornaram vazio em vez de dereferenciar lixo.
-
----
-
-## Arquivos
-
-| Arquivo | Papel |
+| Slot | Role |
 |---|---|
-| `gamehook.c` | **O núcleo.** Desvios de `cellPadGetInfo2` e `cellPadGetData` dentro do jogo |
-| `sticks.c` | Calibração e a curva de resposta do DS3 — veja [ANALOGICOS.md](ANALOGICOS.md) |
-| `hook.c` | Mecanismo de desvio de descritor |
-| `config.c` | Leitura do arquivo de configuração |
-| `main.c` | Entrada do PRX; caminho de jogo e caminho de VSH separados por `#ifdef` |
-| `util.c` | Boot trace, CRC32, leitura de arquivo, remapeamento |
-| `libc.c` | Runtime mínimo (`-nodefaultlibs`) |
-| `padldd.c`, `usb.c`, `passthru.c`, `ds4.c`, `dualsense.c`, `diag.c` | Caminho antigo, só no build de VSH |
+| `+0x68` | Translate extended Bluetooth input; capture motion/battery; send output |
+| `+0x50` | Capabilities, battery and controller-menu behavior |
+| `+0x38` | Supply sensor/pressure-style pad data |
 
-O build de jogo compila **7 arquivos** e importa **2 bibliotecas** (`sys_fs` e
-threads). Isso não é cosmético: um processo de jogo carrega `libio` e `libfs`
-mas **não** `libusbd`, e um único import dela deixa o carregador incapaz de
-resolver o módulo — o PS3MAPI fica preso em "Load" para sempre.
+Output supports compatible rumble, player LEDs and lightbar state. USB and
+Bluetooth use their own report framing. Cached slots include the HID ID and
+USB/BT state; v2 resets a slot when the same object/ID is reused for a different
+transport. Non-target devices pass through the original hooks.
 
-Auth-id também difere por build: `1070000052000001` (vsh/module) para o da VSH,
-`1010000001000003` (retail game) para o de jogo. O `xpad_game.sprx` do PS3xPAD
-usa o mesmo, pelo mesmo motivo.
+## ds5p payload
 
----
+`src/kernel/ds5p.c` and `pstart.S` integrate standard-DualSense USB pairing,
+Bluetooth name/HID-record restore, deferred attach, same-port USB handover,
+charge-only handling and PS wake. Pairing-manager entries can outlive a
+transport, so a failed lookup must be checked before accessing `+0xC0`.
 
-## Limites conhecidos
+Saved-record restore is first scheduled on the timer, then waits for BT DB
+readiness with bounded retries. Timer scheduling failure leaves restoration
+incomplete; no blocking fallback was added. The kernel DB stores link-key
+state; `ds5_paired.bin` stores addresses only, not keys.
 
-**Botão PS em jogo: impossível por este caminho.** É a VSH que trata esse botão
-e desenha o menu rápido; o jogo nunca o vê. Um hook dentro do processo do jogo
-está na camada errada. O módulo da VSH resolve no XMB, via
-`CELL_PAD_CTRL_LDD_PS` na palavra extra do pad LDD, e só ali.
+The fixed lock OPD is `0x304CC0 -> FUN_135CC`, TOC `0x34FBB0`. The previous
+`0x512410` constant was incorrect for the supplied 4.93 image. Descriptor
+identity is now checked against that exact ELF.
 
-**O desvio alcança o processo, mas depende do jogo chamar `sys_io`.** Um título
-que leia o pad por outro caminho não seria capturado. O God of War II HD lista
-`libio` entre seus módulos e funciona.
+## Binary layout
 
-**Timing.** O plugin entra depois de o jogo já ter subido. Se o jogo faz a
-checagem de controle uma única vez na inicialização, pode ser preciso forçar
-reavaliação — desplugar e replugar o controle, ou entrar no menu de controles.
+| Payload | Code boundary | Template | Context | File size |
+|---|---:|---:|---:|---:|
+| ds5k | `< 0x1C00` | none | `0x1C00` | `0x2000` |
+| ds5p | `< 0x1900` | `0x1900`, `0x26E` bytes | `0x1B80` | `0x2000` |
 
-**Vibração, sixaxis e touchpad** não são implementados por este caminho. O código
-existe no build de VSH, herdado da arquitetura anterior.
+The payloads are position independent and must not rely on their own TOC or
+ordinary data sections; `r2` is the kernel TOC at runtime. Generated ELF OPD
+metadata is not copied into the raw `.text` payload. See [build checks](BUILD.md).
+
+## Legacy code boundary
+
+`usb.c`, `passthru.c`, `padldd.c`, `gamehook.c` and legacy stick adjustment
+remain in the project for explicit older modes. Their LDD insertion,
+combinations, game hooks and calibration are not the tested native workflow.
+Do not enable them to address a native reconnect symptom.

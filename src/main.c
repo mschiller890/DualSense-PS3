@@ -398,6 +398,27 @@ static void ds45_thread(uint64_t arg)
 
 #else
 
+	/* NATIVE: the kernel drives the controller as its own pad on port 1.
+	 * No virtual pad, no pad hooks, no USB takeover - only the PS button,
+	 * which the kernel decodes but drops for these PIDs (see native.c). */
+	if (g_cfg.mode == DS45_MODE_NATIVE) {
+		if (g_cfg.native_ext)
+			native_load_kernel();
+		else
+			ds45_boot_mark("native_ext_OFF");
+		ds45_boot_mark("native_loop");
+		while (running) {
+			sys_timer_usleep(g_cfg.poll_ms * 1000);
+			native_poll();
+		}
+		sys_ppu_thread_exit(0);
+		return;
+	}
+
+	/* Only an explicit legacy MODE gets here. NATIVE never falls back to the
+	 * virtual pad if a payload fails its signature/file checks. */
+	ds45_boot_mark("legacy_mode");
+
 	/* No cellSysmoduleLoadModule() here on purpose: libusbd is already up in
 	 * the VSH process, and importing sysmodule pulls a stub the VSH may not
 	 * resolve at load time - which hangs the console instead of failing. */

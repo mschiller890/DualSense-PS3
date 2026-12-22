@@ -1,0 +1,22 @@
+#!/bin/sh
+# Host-side regression tests (no PS3, no Cell SDK): compiles the real
+# config.c / passthru.c against tests/stubs and runs the checks.
+set -eu
+
+cd "$(dirname "$0")/.."
+CC=${CC:-gcc}
+CFLAGS="-std=c99 -O2 -Wall -Wextra -Werror -fno-builtin -I tests/stubs"
+
+run_test() {
+	src="$1"
+	shift
+	exe="/tmp/opencode/$(basename "$src" .c).test"
+	"$CC" $CFLAGS "$src" "$@" -o "$exe"
+	"$exe"
+}
+
+run_test tests/test_config.c tests/run_config.c
+run_test tests/test_bt_native.c tests/run_stubs.c
+run_test tests/test_kernel_reconnect.c
+
+echo "PASS host policy tests (config defaults/fallbacks, legacy safety guards, BT combos)"

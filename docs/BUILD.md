@@ -1,77 +1,71 @@
-# Building DS45Pad
+# Build and verify Native v2
 
-## Prerequisites
+Installation uses the supplied binaries; building is only necessary for a
+source change. Payload building and VSH SPRX building are separate workflows.
 
-Building a VSH SPRX plugin requires the **Sony Cell SDK PPU toolchain** (`ppu-lv2-gcc`) and `scetool`.
+## Available local payload toolchain
 
-| Tool | Notes |
-|---|---|
-| Cell SDK (PPU) | `ppu-lv2-gcc` in PATH or specified via `CELL_SDK` environment variable |
-| `scetool` | Used to sign the final SPRX. Requires 3.55 retail keys (`Revision 0A`) |
-| `make` / PowerShell / Bash | Build script automation |
+The available `powerpc64-linux-gnu-gcc` and binutils reproduced both previous
+payloads byte-for-byte before edits. The project Makefile also accepts a
+PSL1GHT-style `ppu-` prefix in another configured environment. Python 3 and a
+host C compiler are needed for packaging/checks and host regressions.
 
-## Why PSL1GHT Cannot Be Used for VSH Plugins
+From the workspace root:
 
-PSL1GHT is an excellent open-source SDK, and it contains all the function signatures used here (`ioPadLddDataInsert`, `ioPadLddRegisterController`, `usbRegisterExtraLdd`, `usbInterruptTransfer`, `sysFs*`, etc.). However, it cannot build VSH plugins due to the **artifact binary format**.
-
-A homebrew application is a `.self` (an executable ELF that the PS3 XMB launches as its own standalone process). A VSH plugin is a **PRX** (a relocable dynamic module with `.sceModuleInfo` and `module_start` / `module_stop` entry points, injected directly into the running `vsh.self` process).
-
-Producing a PRX requires the `-mprx` compiler flag, which alters the code generation model (custom relocations and TOC handling) and generates the required SCE module sections. This is a proprietary extension SCE added to their GCC fork. The GCC shipped with `ps3toolchain` / PSL1GHT is standard GCC with newlib patches and **lacks `-mprx` support**.
-
-All major VSH plugins in the PS3 scene (PS3xPAD, webMAN MOD, Akari, RouLetteVshMenu) rely on the PPU toolchain for this exact reason.
-
-## Compiling
-
-### Windows (PowerShell)
-```powershell
-$env:CELL_SDK = "C:\path\to\cell_sdk"
-$env:DS45_TOOLS = "C:\path\to\scetool_and_keys"
-cd src
-.\build.ps1 -Variant vsh
+```sh
+sh tests/run_host_tests.sh
+python3 tests/test_reconnect_dump.py
+make -C src/kernel PREFIX=powerpc64-linux-gnu- all
+make -C src/kernel firmware-check LV2_ELF=/tmp/opencode/lv2_493.elf
 ```
 
-### Linux / Git Bash
-```bash
-export CELL_SDK="/path/to/cell_sdk"
-export DS45_TOOLS="/path/to/scetool_and_keys"
-cd src
-./build.sh
-```
+The firmware check reads the existing decrypted 4.93 ELF and checks its SHA-256
+identity plus all 26 OPD descriptors and kernel TOCs. That ELF is a local
+analysis input, not a distributed dependency. If it is unavailable, state that
+the firmware check was not run; a host-test pass cannot replace it.
 
-### GNU Make
-```bash
-make            # builds ds45pad_vsh.sprx
-make game       # builds ds45pad_game.sprx
-make all-builds # builds both
-```
+## Required payload checks
 
-## SPRX Signing (`scetool`)
+- Both raw binaries must be exactly 8192 bytes.
+- ds5k code must stay below `0x1C00`.
+- ds5p code must stay below `0x1900`; preserve the `0x26E`-byte template there
+  and the context at `0x1B80`.
+- No nonempty payload `.rodata`, `.toc`, `.got`, `.data` or `.bss` dependencies.
+  `make ... all` includes the section/TOC check and works with mawk.
+- Check direct branch targets and stub offsets, initial context zero-fill,
+  template bytes, and exact equality of source/deployment binary copies.
+- Run the firmware-dependent OPD check after changing hard-coded kernel calls.
 
-Plugins must be signed with retail keys to execute on consumer consoles:
+For this release, code sizes are `0x18B4` (ds5k) and `0x189C` (ds5p).
+Detailed verification is saved locally in
+`build/reconnect-candidate/STATIC_VERIFICATION.txt`.
 
-```bash
-scetool -0 SELF -1 TRUE -s FALSE -2 0A -3 1070000052000001 \
-        -4 01000002 -5 APP -6 0003004000000000 -A 0001000000000000 \
-        -e ds45pad.prx ds45pad_vsh.sprx
-```
+After an authorized payload change and successful checks, copy both `.bin`
+files from `src/kernel/` to `ps3_ready/plugins/ds45pad/`, update the manifest
+and release notes, and rebuild release archives. Reboot the console only when
+explicitly authorized; payloads are resident until reboot.
 
-- **`-2 0A`**: Key revision 3.55. **Mandatory for PS3HEN.** Plugins signed with older revisions (e.g. `04`) will cause HEN to hang during boot.
-- **`-3 1070000052000001`**: Application auth ID authorizing the module to run within the VSH process (`sys/internal + vsh/module`).
-- **`-6 0003004000000000`**: Target firmware minimum.
-- **`-A 0001000000000000`**: Application version.
+## Existing VSH SPRX
 
-The build script validates that the resulting file starts with the magic bytes `SCE\0` (`53 43 45 00`). An unsigned ELF module will hang HEN at boot.
+v2 retains `src/ds45pad_vsh.sprx` unchanged, matching its packaged copy. Its
+internal banner remains `1.0.1-ps-usb-candidate`. A generic PowerPC64 compiler
+can build the raw payloads but is not a configured VSH PRX build environment.
+The required VSH plugin SDK/toolchain is not installed here.
 
-## Installation
+The source build entry points are `src/build.ps1`, `src/build.sh` and
+`src/Makefile`. They require a separately configured plugin environment and
+module packaging tools. Do not run proprietary SDK executables as an agent.
+Do not claim these source builds reproduce the existing patched SPRX bytes;
+they were not used to produce v2's unchanged plugin.
 
-Copy the output files to your console's hard drive:
-```text
-/dev_hdd0/plugins/ds45pad/ds45pad_vsh.sprx
-/dev_hdd0/plugins/ds45pad/ds45pad.txt
-/dev_hdd0/plugins/ds45pad/ds45pad_devices.txt
-```
+If a future change alters loader/context layout or the SPRX, it needs a
+separate compatible plugin build/package verification. Verify module layout,
+relocations, TOC mappings and branch targets with the appropriate established
+tools before deployment. An `SCE` magic prefix alone is not sufficient proof.
 
-Add the path to `/dev_hdd0/boot_plugins.txt`:
-```text
-/dev_hdd0/plugins/ds45pad/ds45pad_vsh.sprx
-```
+## Runtime validation
+
+The user confirmed v2 reconnect and boot recovery on the documented console.
+Host regressions, sanitized host execution, static payload checks and matching
+hashes validate different things; none establishes broad hardware support.
+Keep runtime tests scoped and record their exact scenarios in release notes.

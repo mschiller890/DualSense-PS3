@@ -17,11 +17,14 @@ void ds45_config_defaults(ds45_config_t *c)
 	memset(c, 0, sizeof(*c));
 
 	c->enable = 1;
-	c->insert_into_game = 1;
-	c->allow_insert_combo = 1;
+	/* Legacy virtual-pad safety guards stay off unless explicitly enabled.
+	 * Syscall 573 (insert into game) can prevent apps/games from loading. */
+	c->insert_into_game = 0;
+	c->allow_insert_combo = 0;
 
-	/* AUTO mode: raw USB when cabled, otherwise Bluetooth passthrough */
-	c->mode             = DS45_MODE_AUTO;
+	/* NATIVE: the kernel's own HID driver handles the pad on port 1.
+	 * Legacy AUTO/USB/BT virtual-pad modes are opt-in only. */
+	c->mode             = DS45_MODE_NATIVE;
 	c->pressure         = DS45_PRESSURE_DIGITAL;
 	c->pressure_ramp_ms = 200;
 	c->touch_mode       = DS45_TOUCH_OFF;
@@ -40,6 +43,7 @@ void ds45_config_defaults(ds45_config_t *c)
 	c->gyro_scale  = 100;
 
 	c->rumble       = 0;
+	c->native_ext   = 1;
 	c->lightbar     = 1;
 	c->dim_lightbar = 1;
 
@@ -61,7 +65,7 @@ void ds45_config_defaults(ds45_config_t *c)
 	c->bt_source_port = -1;   /* auto-detect */
 	c->bt_ps_code     = -1;   /* unknown until measured */
 	c->bt_ps_mask     = 0;
-	c->bt_ps_combo    = DS45_PSCOMBO_SELECT_START;
+	c->bt_ps_combo    = DS45_PSCOMBO_NONE;
 
 	c->spoof_pad_info = 1;
 	c->ps_only = 1;
@@ -124,20 +128,28 @@ static int match(const char *val, const char *word)
 	return strcmp(val, word) == 0;
 }
 
-static void apply(ds45_config_t *c, const char *key, const char *val)
+/* Returns 1 for a valid MODE, -1 for an invalid MODE (which falls back to
+ * NATIVE), 0 for every other setting. */
+static int apply(ds45_config_t *c, const char *key, const char *val)
 {
 	int n;
 
 	if (match(key, "ENABLE")) {
 		if (parse_int(val, &n)) c->enable = n;
 	} else if (match(key, "INSERT_INTO_GAME")) {
-		if (parse_int(val, &n)) c->insert_into_game = n;
+		if (parse_int(val, &n)) c->insert_into_game = n != 0;
 	} else if (match(key, "ALLOW_INSERT_COMBO")) {
 		if (parse_int(val, &n)) c->allow_insert_combo = n != 0;
 	} else if (match(key, "MODE")) {
-		if      (match(val, "USB"))  c->mode = DS45_MODE_USB;
-		else if (match(val, "BT"))   c->mode = DS45_MODE_BT;
-		else                         c->mode = DS45_MODE_AUTO;
+		if      (match(val, "NATIVE")) c->mode = DS45_MODE_NATIVE;
+		else if (match(val, "AUTO"))   c->mode = DS45_MODE_AUTO;
+		else if (match(val, "USB"))    c->mode = DS45_MODE_USB;
+		else if (match(val, "BT"))     c->mode = DS45_MODE_BT;
+		else {
+			c->mode = DS45_MODE_NATIVE;
+			return -1;
+		}
+		return 1;
 	} else if (match(key, "POLL_MS")) {
 		if (parse_int(val, &n) && n >= 1 && n <= 50) c->poll_ms = (uint32_t)n;
 	} else if (match(key, "MAX_PADS")) {
@@ -179,6 +191,8 @@ static void apply(ds45_config_t *c, const char *key, const char *val)
 		if (parse_int(val, &n)) c->swap_xy = n;
 	} else if (match(key, "RUMBLE")) {
 		if (parse_int(val, &n)) c->rumble = n;
+	} else if (match(key, "NATIVE_EXT")) {
+		if (parse_int(val, &n)) c->native_ext = n != 0;
 	} else if (match(key, "LIGHTBAR")) {
 		if (parse_int(val, &n)) c->lightbar = n;
 	} else if (match(key, "DIM_LIGHTBAR")) {
@@ -227,6 +241,21 @@ static void apply(ds45_config_t *c, const char *key, const char *val)
 	} else if (match(key, "NOTIFY")) {
 		if (parse_int(val, &n)) c->notify = n;
 	}
+	return 0;
+}
+
+static void config_echo(const ds45_config_t *c)
+{
+	/* Echo back the settings that decide which code path runs at all, so the
+	 * boot trace shows what the plugin actually believes rather than what the
+	 * file says. */
+	ds45_boot_mark_hex("cfg_mode", (uint32_t)c->mode);
+	ds45_boot_mark_hex("cfg_insert_into_game", (uint32_t)c->insert_into_game);
+	ds45_boot_mark_hex("cfg_allow_insert_combo", (uint32_t)c->allow_insert_combo);
+	ds45_boot_mark_hex("cfg_max_pads", c->max_pads);
+	ds45_boot_mark_hex("cfg_bt_source_port", (uint32_t)c->bt_source_port);
+	ds45_boot_mark_hex("cfg_ps_only", (uint32_t)c->ps_only);
+	ds45_boot_mark_hex("cfg_bt_ps_combo", (uint32_t)c->bt_ps_combo);
 }
 
 int ds45_config_load(ds45_config_t *c, const char *path)
@@ -238,11 +267,14 @@ int ds45_config_load(ds45_config_t *c, const char *path)
 	static char text[16384];
 	char key[40], val[40];
 	char *line;
-	int len, i;
+	int len, i, mode_status = 0;
 
 	len = ds45_read_file(path, text, sizeof(text) - 1);
 	if (len <= 0) {
 		ds45_boot_mark("config_NOT_FOUND_using_defaults");
+		if (c->mode == DS45_MODE_NATIVE)
+			ds45_boot_mark("config_MODE_missing_using_NATIVE");
+		config_echo(c);
 		return -1;
 	}
 	text[len] = 0;
@@ -298,19 +330,19 @@ int ds45_config_load(ds45_config_t *c, const char *path)
 			val[i] = 0;
 		}
 
-		apply(c, key, val);
+		{
+			int r = apply(c, key, val);
+			if (r)
+				mode_status = r;
+		}
 		line = next;
 	}
 
-	/* Echo back the settings that decide which code path runs at all, so the
-	 * boot trace shows what the plugin actually believes rather than what the
-	 * file says. */
-	ds45_boot_mark_hex("cfg_mode", (uint32_t)c->mode);
-	ds45_boot_mark_hex("cfg_insert_into_game", (uint32_t)c->insert_into_game);
-	ds45_boot_mark_hex("cfg_max_pads", c->max_pads);
-	ds45_boot_mark_hex("cfg_bt_source_port", (uint32_t)c->bt_source_port);
-	ds45_boot_mark_hex("cfg_ps_only", (uint32_t)c->ps_only);
-	ds45_boot_mark_hex("cfg_bt_ps_combo", (uint32_t)c->bt_ps_combo);
+	if (mode_status == 0)
+		ds45_boot_mark("config_MODE_missing_using_NATIVE");
+	else if (mode_status < 0)
+		ds45_boot_mark("config_MODE_invalid_using_NATIVE");
+	config_echo(c);
 
 	return 0;
 }

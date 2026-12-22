@@ -1,127 +1,75 @@
-# Modo diagnóstico
+# Native v2 diagnostics
 
-Existem duas coisas que nenhuma documentação responde e só o console responde:
-onde o botão PS aparece (se aparecer) no caminho Bluetooth, e como os eixos do
-sixaxis do DS4/DualSense correspondem aos do DualShock 3.
+## Boot log
 
-O modo diagnóstico responde as duas.
+The plugin appends to `/dev_hdd0/tmp/ds45pad_boot.txt` across starts. Read the
+latest `start` block, not just the beginning of the file. The retained SPRX
+still prints `1.0.1-ps-usb-candidate`; identify v2 by its binary hashes.
 
-## Ligando
+A completed recorded native start includes:
 
-Em `ds45pad.txt`:
-
-```
-DIAG = 1
-```
-
-Reinicie o plugin. Tudo vai para `/dev_hdd0/tmp/ds45pad_diag.txt` — puxe pelo
-FTP do webMAN. Toda vez que um código do relatório muda, uma linha é gravada.
-
-Ele amostra `cellPadGetData()` **e** `cellPadGetRawData()`, porque a variante
-crua às vezes carrega códigos que a normal descarta — e é exatamente ali que o
-botão PS pode estar escondido.
-
-Desligue depois: o arquivo cresce rápido.
-
----
-
-## Achando o botão PS no Bluetooth
-
-1. Pareie o controle e mande para a porta 7 (`Reatribuir controles`).
-2. `DIAG = 1`, reinicie o plugin.
-3. Aperte **só o botão PS**, uma vez, e espere dois segundos.
-4. Abra o arquivo.
-
-A lista de portas sai primeiro e diz qual é qual:
-
-```
---- portas ---
-max=7 conectados=2
-porta 0  status=0x0001  setting=0x0006  cap=0x001F  type=5  [CONFORME]
-porta 6  status=0x0001  setting=0x0006  cap=0x0000  type=0  [GENERICO]
+```text
+start
+...
+ds5k_load
+ds5k_ret=0x00000001
+ds5k_res_lo=...
+ds5k_hooked
+ds5p_ret=0x00000001
+ds5p_res_lo=...
+ds5p_known=0x00000001
+native_loop
 ```
 
-`[GENERICO]` é o seu DS4/DualSense. `[CONFORME]` é o controle virtual criado
-pelo plugin — ignore.
+The saved count can be zero or another valid count. These return markers are
+the observed loader values, not standalone proof of controller functionality.
+`ds5p_saved=...` means paired addresses were persisted. The latest v2 capture
+reached `native_loop` with one saved controller; the user confirmed reconnect.
 
-Agora procure o que mudou quando você apertou PS:
+## Symptom checklist
 
-```
-data porta 6:  [2]=0x0100
-```
-
-Isso é um achado: código **2**, bit **0x0100**. Coloque no `ds45pad.txt`:
-
-```
-BT_PS_CODE = 2
-BT_PS_MASK = 0x0100
-BT_PS_COMBO = NONE
-```
-
-Botão PS real no Bluetooth, sem combinação.
-
-**Se nada aparecer** ao apertar PS, o firmware realmente descarta o botão e não
-há o que fazer pelo lado do software — fique com `BT_PS_COMBO`. Esse é o
-resultado mais provável, mas vale os trinta segundos de teste.
-
-O mesmo procedimento funciona para o clique do touchpad e para as paletas do
-DualSense Edge.
-
----
-
-## Calibrando o sixaxis
-
-Só faz sentido por USB (no Bluetooth não há movimento nenhum).
-
-O plugin já converte a magnitude corretamente — o DS4/DualSense reportam
-8192 unidades por g, o DualShock 3 usa 113 em torno do centro 512. O que pode
-estar errado é a **direção** de cada eixo, que não está documentada.
-
-Teste rápido, sem ler arquivo nenhum: pegue um jogo com sixaxis evidente
-(qualquer um com minigame de inclinação; o menu do *flOw* ou *Super Stardust HD*
-servem bem) e observe:
-
-| Sintoma | Correção em `ds45pad.txt` |
+| Symptom | First check |
 |---|---|
-| Inclinar para a esquerda move para a direita | `INVERT_X = 1` |
-| Inclinar para frente move para trás | `INVERT_Y = 1` |
-| Girar o controle responde ao contrário | `INVERT_G = 1` |
-| Inclinar de lado responde como se fosse para frente | `SWAP_XY = 1` |
-| Reage de menos | Suba `ACCEL_SCALE` (ex.: `150`) |
-| Reage demais / treme | Desça `ACCEL_SCALE` (ex.: `70`) |
+| No new boot-log block | Boot-list entry, correct path, plugin enabled, boot bypass |
+| `ds5k_no_file` / `ds5p_no_file` | Required payload path and exactly 8192 bytes |
+| Log stops after `ds5k_hooked` | Preserve log; check installed v2 hashes; recover if frozen |
+| `native_loop` but input/reconnect fails | Record USB/BT state and exact disconnect method |
+| Green/yellow LED, responsive XMB | May be webMAN startup/scan activity |
+| Persistent black screen / unresponsive system | Treat as a boot hang; use recovery USB |
+| FTP/HTTP timeout | Do not assume remote edits worked; recover locally first |
 
-`GYRO_SCALE` é o mais provável de precisar de ajuste, porque o campo `SENSOR_G`
-do DS3 não tem equivalência física limpa com o giroscópio dos controles novos —
-o valor atual é uma estimativa deliberada.
+Read `/dev_hdd0/boot_plugins.txt` before assuming the plugin loaded. A working
+boot with only webMAN listed does not validate ds45pad. Keep unrelated entries
+when disabling the controller plugin. Do not conflate this software hang with
+a diagnosed hardware YLOD condition.
 
----
+## Optional input log
 
-## Descobrindo o VID/PID de um controle não oficial
+Keep `DIAG = 0` for the native release. `ds45pad_diag.txt` is an optional
+legacy input log and may be absent. Older instructions to enable it, assign
+port 7 or invent a PS-button combination do not apply. Native mode has its
+own PS handling and does not run the legacy diagnostics loop.
 
-Ligue `DIAG = 1`, plugue o controle e procure no arquivo. Se o plugin não o
-reconheceu, ele não aparece — nesse caso use um PC (`lsusb` no Linux, o
-Gerenciador de Dispositivos no Windows) e adicione a linha em
-`ds45pad_devices.txt`:
+## Local dump comparison if a regression returns
 
+`tools/reconnect_493_dump.py` reads raw live LV2 memory files locally. Inputs
+must begin at kernel base `0x8000000000000000` at file offset zero; ELF images
+are not accepted. The analyzer checks expected layout words and pointers.
+
+Capture working, controller-off and failed-reconnect states within one boot,
+without re-pairing between them, using the console's existing dump facility.
+Keep the raw files local, then run:
+
+```sh
+python3 tools/reconnect_493_dump.py working.bin off.bin failed.bin > reconnect-report.json
 ```
-0x054c, 0x0ce6, DUALSENSE
-```
 
-Escolha `DS4` ou `DUALSENSE` conforme o formato de relatório que o clone imita —
-na dúvida, tente os dois; o errado simplesmente não produz entrada nenhuma.
+Share only the JSON summary. It reports device aliases, key-presence and
+consistency booleans, HID-record validity, connection state and available
+payload counters. It does not emit key bytes, key hashes or MAC addresses.
+Snapshots can miss transient events; malformed/inconsistent lists are rejected,
+and uncaptured payload memory is explicitly reported.
 
----
-
-## Nada funciona
-
-Em ordem:
-
-1. **Nenhum aviso no XMB ao iniciar** → o plugin não carregou. Confira o
-   caminho no `boot_plugins.txt` e se o SPRX foi assinado.
-2. **Aviso aparece, controle não faz nada por USB** → outro plugin de controle
-   pode ter pegado o device antes. Descarregue o PS3xPAD se estiver instalado.
-3. **Funciona no XMB, não no jogo** → as syscalls 573/574 não estão disponíveis;
-   confirme que o Cobra/Mamba está ativo.
-4. **Jogo específico recusa o controle** → tente `CAPABILITY_MASK = 0xFFFF`.
-5. **Dois controles respondendo ao mesmo tempo (Bluetooth)** → falta reatribuir
-   o controle físico para a porta 7.
+For a report, include installed hashes, latest boot-log block, firmware,
+controller model, disconnect method, blink duration, brief input/LED behavior,
+and whether USB or reboot changes the result. Inspect before changing settings.

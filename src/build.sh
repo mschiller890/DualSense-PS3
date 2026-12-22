@@ -42,13 +42,15 @@ else
 	OUT="ds45pad_vsh.sprx"
 	AUTH="$AUTH_VSH"
 	SRCS="libc.c util.c hook.c config.c ds4.c dualsense.c sticks.c padldd.c \
-	      usb.c passthru.c diag.c main.c"
+	      usb.c passthru.c native.c diag.c main.c"
 	LDLIBS="-lusbd_stub -lio_stub -lfs_stub -llv2_stub"
 fi
 
 COMPAT_PAD="../patches/compat_pad.h"
 EXTRA_INC=""
-if [ -f "$COMPAT_PAD" ]; then
+# Only for old SDKs whose pad library lacks cellPadGetInfo2(); newer ones
+# declare it and the shim would clash.
+if [ -f "$COMPAT_PAD" ] && ! grep -q cellPadGetInfo2 "$INCLUDE/cell/pad/libpad.h" 2>/dev/null; then
 	EXTRA_INC="-include $COMPAT_PAD"
 fi
 

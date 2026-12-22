@@ -1,18 +1,24 @@
 param(
     [ValidateSet('vsh', 'game')][string]$Variant = 'vsh',
     [string]$Sdk = $env:CELL_SDK,
-    [string]$Tools = $env:DS45_TOOLS
+    [string]$Tools = $env:DS45_TOOLS,
+    # Stop after obj/<variant>/ds45pad.prx; sign it elsewhere (e.g. PSL1GHT
+    # make_sprx --pad), so scetool and keys are not needed here.
+    [switch]$PrxOnly
 )
 # Native Windows equivalent of build.sh. Requires an independently provided
 # Cell SDK with real GetInfo2/GetDataExtra/SetPortSetting declarations/stubs.
 $ErrorActionPreference = 'Stop'
-if (!$Sdk -or !$Tools) { throw 'Set CELL_SDK and DS45_TOOLS (scetool plus data/keys). No SPRX was built.' }
+if (!$Sdk) { throw 'Set CELL_SDK. No SPRX was built.' }
+if (!$PrxOnly -and !$Tools) { throw 'Set DS45_TOOLS (scetool plus data/keys), or pass -PrxOnly. No SPRX was built.' }
 $gcc = Join-Path $Sdk 'host-win32/ppu/bin/ppu-lv2-gcc.exe'
 $strip = Join-Path $Sdk 'host-win32/bin/ppu-lv2-prx-strip.exe'
-$scetool = Join-Path $Tools 'scetool.exe'
+$scetool = if ($Tools) { Join-Path $Tools 'scetool.exe' } else { $null }
 $include = Join-Path $Sdk 'target/ppu/include'
 $lib = Join-Path $Sdk 'target/ppu/lib'
-foreach ($path in @($gcc,$strip,$scetool,(Join-Path $Tools 'data/keys'),(Join-Path $include 'cell/pad.h'))) {
+$required = @($gcc,$strip,(Join-Path $include 'cell/pad.h'))
+if (!$PrxOnly) { $required += @($scetool,(Join-Path $Tools 'data/keys')) }
+foreach ($path in $required) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing build dependency: $path" }
 }
 function Invoke-BuildTool([string]$Program, [string[]]$Arguments) {
@@ -23,13 +29,17 @@ $sources = @('libc','util','hook','config','sticks','diag','main')
 $libs = @('-lio_stub','-lfs_stub','-llv2_stub')
 $compat = Join-Path $PSScriptRoot '../patches/compat_pad.h'
 $flags = @('-mprx','-Os','-ffunction-sections','-fdata-sections','-fno-builtin-printf','-nodefaultlibs','-std=gnu99','-Wall','-Wno-unused-parameter','-I',$include)
-if (Test-Path -LiteralPath $compat) {
+# The shim only exists for old SDKs (e.g. 192.001) whose pad library lacks
+# cellPadGetInfo2(); newer SDKs declare it and the shim would clash.
+$padHeader = Join-Path $include 'cell/pad/libpad.h'
+$sdkHasInfo2 = (Test-Path -LiteralPath $padHeader) -and (Select-String -LiteralPath $padHeader -Pattern 'cellPadGetInfo2' -Quiet)
+if ((Test-Path -LiteralPath $compat) -and !$sdkHasInfo2) {
     $flags = @('-include', $compat) + $flags
 }
 if ($Variant -eq 'game') {
     $sources += 'gamehook'; $flags += '-DDS45_GAME'; $auth = '1010000001000003'
 } else {
-    $sources += @('ds4','dualsense','padldd','usb','passthru')
+    $sources += @('ds4','dualsense','padldd','usb','passthru','native')
     $libs = @('-lusbd_stub') + $libs; $auth = '1070000052000001'
 }
 $objdir = Join-Path $PSScriptRoot "obj/$Variant"
@@ -46,6 +56,10 @@ $signed = Join-Path $objdir 'ds45pad.signed.tmp'
 $output = Join-Path $PSScriptRoot "ds45pad_$Variant.sprx"
 Invoke-BuildTool $gcc (@('-mprx','-zgenprx','-zgenstub','-ffunction-sections','-fdata-sections') + $objects + @('-L',$lib) + $libs + @('-o',$sym))
 Invoke-BuildTool $strip @('--strip-debug','--strip-section-header',$sym,'-o',$prx)
+if ($PrxOnly) {
+    Write-Output "Built unsigned $Variant PRX: $prx"
+    return
+}
 $oldPS3 = $env:PS3
 try {
     $env:PS3 = Join-Path $Tools 'data'

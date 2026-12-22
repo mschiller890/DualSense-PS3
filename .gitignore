@@ -10,3 +10,25 @@ src/obj/
 Thumbs.db
 ds45pad_boot*.txt
 sdk_doc_chm/
+recovery/*ORIGINAL*
+
+# Sony SDK, scetool, keys: never commit
+sdk/
+*.7z
+re/
+
+# Private analysis, console captures and generated artifacts
+/build/
+__pycache__/
+*.py[cod]
+*.elf
+*.bin.code
+ds5_paired.bin
+*.pcap
+*.pcapng
+*.dump
+*.pem
+*.key
+/keys
+/data/
+/ps3_ready/reconnect_rollback/*.bin

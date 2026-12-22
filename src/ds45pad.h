@@ -15,6 +15,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <cell/pad.h>
 #include "report_queue.h"
 
 #define DS45PAD_VERSION "1.0.1-ps-usb-candidate"
@@ -26,6 +27,9 @@
 #define DS45_CAL_FILE     DS45_DIR "/ds45pad_cal.txt"
 #define DS45_DIAG_FILE    "/dev_hdd0/tmp/ds45pad_diag.txt"
 #define DS45_BOOT_FILE    "/dev_hdd0/tmp/ds45pad_boot.txt"
+#define DS45_KERNEL_FILE  DS45_DIR "/ds5k.bin"
+#define DS45_PAIR_FILE    DS45_DIR "/ds5p.bin"
+#define DS45_PAIRED_FILE  DS45_DIR "/ds5_paired.bin"  /* BT addresses paired by cable */
 
 /* ------------------------------------------------------------------------ */
 /* libpad constants                                                          */
@@ -226,6 +230,7 @@ typedef enum {
 	DS45_MODE_AUTO = 0,   /* USB when cabled, otherwise BT passthrough */
 	DS45_MODE_USB,        /* USB only                                  */
 	DS45_MODE_BT,         /* internal-Bluetooth passthrough only       */
+	DS45_MODE_NATIVE,     /* kernel's own HID pad, plugin adds PS only */
 } ds45_mode_t;
 
 typedef enum {
@@ -370,6 +375,9 @@ typedef struct {
 	/* Only for passthrough: raw USB ownership needs the full controller. */
 	int      ps_only;
 
+	/* NATIVE mode: load the ds5k kernel payload (motion, rumble, LEDs). */
+	int      native_ext;
+
 	int      diag;             /* write DS45_DIAG_FILE                    */
 	int      notify;           /* show XMB notifications                  */
 } ds45_config_t;
@@ -480,6 +488,10 @@ void passthru_poll(void);
 void passthru_release(void);
 void ds45_process_bt_input(uint32_t port_no, CellPadData *data);
 void ds45_trigger_bt_ps(int pressed);
+
+/* native.c */
+void native_poll(void);
+void native_load_kernel(void);
 
 /* gamehook.c - in-game stick correction (DS45_GAME build) */
 int  gamehook_install(void);
