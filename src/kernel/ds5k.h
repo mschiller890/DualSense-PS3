@@ -127,7 +127,7 @@ struct ds5k_slot {
 	u64 seen_tb;        /* timebase of the last report */
 	s16 acc[3];         /* raw accelerometer x, y, z */
 	s16 gyro[3];        /* raw gyroscope pitch, yaw, roll */
-	u8  ext;            /* extended reports seen */
+	u8  ext;            /* 1: DualSense extended reports, 2: bridge battery cached */
 	u8  seq;            /* output sequence (high nibble of byte 1) */
 	u8  l2, r2;         /* analog triggers */
 	u8  small, large;   /* rumble requested by the system */

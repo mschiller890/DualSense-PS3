@@ -23,6 +23,7 @@ __pycache__/
 *.py[cod]
 *.elf
 *.bin.code
+src/kernel/ds5k-bridge.bin
 ds5_paired.bin
 *.pcap
 *.pcapng

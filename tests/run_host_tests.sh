@@ -17,6 +17,7 @@ run_test() {
 
 run_test tests/test_config.c tests/run_config.c
 run_test tests/test_bt_native.c tests/run_stubs.c
-run_test tests/test_kernel_reconnect.c
+run_test tests/test_kernel_reconnect.c ../xbox2ps3/main/ps3_protocol.c \
+    ../xbox2ps3/main/xbox_hid_parse.c ../xbox2ps3/main/controller_mapping.c
 
 echo "PASS host policy tests (config defaults/fallbacks, legacy safety guards, BT combos)"

@@ -4,6 +4,10 @@
 #include <stdio.h>
 #include <string.h>
 #include "../src/kernel/ds5k.h"
+#include "../../xbox2ps3/main/ps3_protocol.h"
+#include "../../xbox2ps3/main/xbox_hid_parse.h"
+#include "../../xbox2ps3/main/controller_mapping.h"
+#define DS5K_BRIDGE_BDADDR 0xC0CDD68D8F4EULL
 
 /* Substitute kcommon's machine access boundary, not the payload algorithms. */
 #define KCOMMON_H
@@ -29,6 +33,15 @@ static u64 empty_pad_manager, pad_manager_pointer;
 static u64 transports[16];
 static unsigned timer_calls, record_calls, usb_sends, bt_sends;
 static long timer_result;
+static u64 fake_bdaddr = 0x112233445566ULL;
+static long original_report_result;
+static unsigned original_report_calls;
+static u64 original_report_length, original_report_flag;
+static const u8 *original_report_buffer;
+#define TEST_ORIG_REPORT 0x1234
+#define TEST_ORIG_IOCTL 0x5678
+static long original_ioctl_result;
+static unsigned original_ioctl_calls;
 static u64 fake_time = TB_PER_MS * 2000, timer_argument;
 
 static void *host_memory(u64 address)
@@ -49,6 +62,17 @@ static void *host_memory(u64 address)
 static long host_call(u64 opd, u64 a, u64 b, u64 c, u64 d, u64 e)
 {
 	(void)a; (void)b; (void)d; (void)e;
+    if (opd == TEST_ORIG_REPORT) {
+        original_report_calls++;
+        original_report_buffer = (const u8 *)(uintptr_t)b;
+        original_report_length = c;
+        original_report_flag = d;
+        return original_report_result;
+    }
+    if (opd == TEST_ORIG_IOCTL) {
+        original_ioctl_calls++;
+        return original_ioctl_result;
+    }
 	if (opd == DS5K_OPD_TIMER) {
 		timer_calls++;
 		timer_argument = c;
@@ -68,7 +92,7 @@ static void sync(void) {}
 static void patch32(u64 address, u32 word) { (void)address; (void)word; }
 static void set_opd(u64 *opd, u64 address) { opd[0] = address; }
 static u64 hid_transport(s32 id) { return id >= 0 && id < 16 ? transports[id] : 0; }
-static u64 resolve_bdaddr(s32 id) { (void)id; return 0x112233445566ULL; }
+static u64 resolve_bdaddr(s32 id) { (void)id; return fake_bdaddr; }
 static int hgm_index(u64 dev) { (void)dev; return -1; }
 
 #include "../src/kernel/ds5k.c"
@@ -171,12 +195,176 @@ static void test_restore_is_deferred_and_bounded(void)
 	assert(timer_calls == 1 && c->ready_tries == 0 && !c->known_done);
 }
 
+static void test_bridge_ps_button(void)
+{
+    u8 image[DS5K_BIN_SIZE] __attribute__((aligned(16))) = {0};
+    u8 dev[0x380] __attribute__((aligned(16))) = {0};
+    u8 report[50] = {1}, original[50];
+    struct ds5k_ctx *c = ctx_of((u64)image);
+    c->enable = DS5K_EN_EXT;
+    c->orig_report = TEST_ORIG_REPORT;
+    U16(dev, DEV_VID) = 0x054c;
+    U16(dev, DEV_PID) = 0x0268;
+    S32(dev, DEV_ID) = 7;
+    B8(dev, DEV_TRANSPORT) = 2;
+    fake_bdaddr = DS5K_BRIDGE_BDADDR;
+    original_report_calls = usb_sends = bt_sends = 0;
+    original_report_result = 0;
+    /* Guide is generic button 13, not the native DS3 byte-4 PS bit. */
+    controller_state_t state = {.lx = 17, .ly = 81, .rx = 182, .ry = 239,
+                                .buttons = CTRL_BTN_GUIDE};
+    ps3_protocol_build_generic_input_report(&state, report);
+    assert(report[3] == 0x10 && report[26] == 0x58 && report[27] == 0x42 && report[28] == 1);
+    memcpy(original, report, sizeof report);
+    assert(ds5k_report((u64)dev, report, 49, 0, (u64)image) == 0);
+    assert(B8(dev, 0x2F4) == 1 && B8(dev, DEV_NEWDATA) == 1);
+    assert(original_report_calls == 1 && original_report_buffer == report);
+    assert(original_report_length == 49 && original_report_flag == 0);
+    assert(memcmp(original, report, sizeof report) == 0);
+    assert(!usb_sends && !bt_sends); /* no DualSense output or fake F4 */
+    B8(dev, DEV_NEWDATA) = 0;
+    ds5k_report((u64)dev, report, 49, 0, (u64)image);
+    assert(B8(dev, 0x2F4) == 1 && !B8(dev, DEV_NEWDATA));
+    report[3] = 0;
+    ds5k_report((u64)dev, report, 49, 0, (u64)image);
+    assert(!B8(dev, 0x2F4) && B8(dev, DEV_NEWDATA));
+    /* Other buttons (including L3/R3) must not open the PS menu. */
+    report[2] = 0xff; report[3] = 0x0f; report[4] = 1;
+    ds5k_report((u64)dev, report, 49, 0, (u64)image);
+    assert(!B8(dev, 0x2F4));
+    report[3] = 0x10;
+    B8(dev, DEV_NEWDATA) = 0;
+    original_report_result = -5;
+    assert(ds5k_report((u64)dev, report, 49, 0, (u64)image) == -5);
+    assert(!B8(dev, 0x2F4) && !B8(dev, DEV_NEWDATA));
+    original_report_result = 0;
+    /* A real DS3 or different ESP32 remains untouched, despite the VID/PID. */
+    fake_bdaddr = 0x112233445566ULL;
+    ds5k_report((u64)dev, report, 49, 0, (u64)image);
+    assert(!B8(dev, 0x2F4));
+    fake_bdaddr = DS5K_BRIDGE_BDADDR;
+    U16(dev, DEV_PID) = 0x0269;
+    ds5k_report((u64)dev, report, 49, 0, (u64)image);
+    assert(!B8(dev, 0x2F4));
+    U16(dev, DEV_PID) = 0x0268;
+    B8(dev, DEV_TRANSPORT) = 1;
+    ds5k_report((u64)dev, report, 49, 0, (u64)image);
+    assert(!B8(dev, 0x2F4));
+    B8(dev, DEV_TRANSPORT) = 2;
+    c->enable = 0;
+    ds5k_report((u64)dev, report, 49, 0, (u64)image);
+    assert(!B8(dev, 0x2F4));
+    c->enable = DS5K_EN_EXT;
+    ds5k_report((u64)dev, report, 48, 0, (u64)image);
+    ds5k_report((u64)dev, report, 50, 0, (u64)image);
+    ds5k_report((u64)dev, report, 49, 1, (u64)image);
+    /* Native post-F4 frames have no generic tag: Triangle must never be PS. */
+    controller_state_t native = {.buttons = CTRL_BTN_Y};
+    ps3_protocol_build_input_report(&native, report);
+    assert(report[3] & 0x10);
+    ds5k_report((u64)dev, report, 49, 0, (u64)image);
+    assert(!B8(dev, 0x2F4));
+    ps3_protocol_build_generic_input_report(&state, report);
+    report[28] = 2; /* unknown protocol version */
+    ds5k_report((u64)dev, report, 49, 0, (u64)image);
+    assert(!B8(dev, 0x2F4));
+    report[28] = 1;
+    report[0] = 2;
+    ds5k_report((u64)dev, report, 49, 0, (u64)image);
+    assert(!B8(dev, 0x2F4) && !B8(dev, DEV_NEWDATA));
+    assert(!usb_sends && !bt_sends);
+    fake_bdaddr = 0x112233445566ULL;
+}
+
+static void test_bridge_battery(void)
+{
+    u8 image[DS5K_BIN_SIZE] __attribute__((aligned(16))) = {0};
+    u8 dev[0x380] __attribute__((aligned(16))) = {0};
+    u8 report[49], original[49], battery = 0xA5, info[0x15] = {0};
+    struct ds5k_ctx *c = ctx_of((u64)image);
+    controller_mapping_config_t cfg;
+    xbox_raw_state_t raw;
+    controller_state_t mapped;
+    c->enable = DS5K_EN_EXT;
+    c->orig_report = TEST_ORIG_REPORT;
+    c->orig_ioctl = TEST_ORIG_IOCTL;
+    U16(dev, DEV_VID) = 0x054C; U16(dev, DEV_PID) = 0x0268;
+    S32(dev, DEV_ID) = 7; B8(dev, DEV_TRANSPORT) = 2;
+    fake_bdaddr = DS5K_BRIDGE_BDADDR;
+    original_report_result = 0; original_ioctl_result = -19;
+    /* No report means no invented full-charge answer. */
+    assert(ds5k_ioctl((u64)dev, 4, (u64)&battery, 1, 0, (u64)image) == -19);
+    assert(battery == 0xA5);
+    /* Actual BLE value -> raw mapping -> generic report -> PS3 ioctl. */
+    controller_mapping_default_config(&cfg);
+    xbox_raw_state_reset(&raw);
+    raw.lx = 0x1234; raw.ly = 0x4567; raw.rx = 0x89AB; raw.ry = 0xCDEF;
+    raw.buttons = CTRL_BTN_A;
+    assert(xbox_apply_battery_percent(&raw, 71));
+    controller_map_state(&raw, &cfg, &mapped);
+    ps3_protocol_build_generic_input_report(&mapped, report);
+    memcpy(original, report, sizeof report);
+    ds5k_report((u64)dev, report, 49, 0, (u64)image);
+    assert(ds5k_ioctl((u64)dev, 4, (u64)&battery, 1, 0, (u64)image) == 0);
+    assert(battery == 4 && !memcmp(original, report, sizeof report));
+    assert(report[6] == 0x12 && report[9] == 0xCD);
+    const u8 values[] = {0, 1, 2, 3, 4, 5, 0xEE, 0xEF};
+    for (unsigned i = 0; i < sizeof values; i++) {
+        report[30] = values[i];
+        ds5k_report((u64)dev, report, 49, 0, (u64)image);
+        battery = 0xA5;
+        assert(ds5k_ioctl((u64)dev, 4, (u64)&battery, 1, 0, (u64)image) == 0);
+        assert(battery == values[i]);
+    }
+    /* Malformed battery codes and failed reports cannot replace the cache. */
+    report[30] = 0xFF;
+    ds5k_report((u64)dev, report, 49, 0, (u64)image);
+    report[30] = 1; original_report_result = -5;
+    ds5k_report((u64)dev, report, 49, 0, (u64)image);
+    original_report_result = 0;
+    assert(ds5k_ioctl((u64)dev, 4, (u64)&battery, 1, 0, (u64)image) == 0);
+    assert(battery == 0xEF);
+    /* VSH's controller menu capability flag uses its existing info result. */
+    original_ioctl_result = 0; info[0x13] = 0x40;
+    assert(ds5k_ioctl((u64)dev, 2, (u64)info, sizeof info, 0, (u64)image) == 0);
+    assert(info[0x13] == 0x48);
+    original_ioctl_result = -19; battery = 0xA5;
+    assert(ds5k_ioctl((u64)dev, 4, (u64)&battery, 2, 0, (u64)image) == -19);
+    assert(ds5k_ioctl((u64)dev, 4, 0, 1, 0, (u64)image) == -19);
+    /* Other addresses, wrong transport, disabled extension and new HID ids. */
+    fake_bdaddr = 0x112233445566ULL;
+    assert(ds5k_ioctl((u64)dev, 4, (u64)&battery, 1, 0, (u64)image) == -19);
+    fake_bdaddr = DS5K_BRIDGE_BDADDR;
+    c->enable = 0;
+    assert(ds5k_ioctl((u64)dev, 4, (u64)&battery, 1, 0, (u64)image) == -19);
+    c->enable = DS5K_EN_EXT; B8(dev, DEV_TRANSPORT) = 1;
+    assert(ds5k_ioctl((u64)dev, 4, (u64)&battery, 1, 0, (u64)image) == -19);
+    B8(dev, DEV_TRANSPORT) = 2; S32(dev, DEV_ID) = 8;
+    assert(ds5k_ioctl((u64)dev, 4, (u64)&battery, 1, 0, (u64)image) == -19);
+    S32(dev, DEV_ID) = 7;
+    /* A stationary controller's battery does not expire without new motion. */
+    fake_time += 3001 * TB_PER_MS;
+    assert(ds5k_ioctl((u64)dev, 4, (u64)&battery, 1, 0, (u64)image) == 0);
+    assert(battery == 0xEF);
+    /* Reusing the bridge object for a DualSense must not reuse its battery. */
+    U16(dev, DEV_PID) = 0x0CE6;
+    assert(!slot_of(c, (u64)dev, 0));
+    struct ds5k_slot *s = slot_of(c, (u64)dev, 1);
+    assert(!s->ext && !s->battery);
+    s->battery = 0x15; s->ext = 1;
+    assert(ds5k_ioctl((u64)dev, 4, (u64)&battery, 1, 0, (u64)image) == 0);
+    assert(battery == 0xEE); /* original DualSense conversion still applies */
+    fake_bdaddr = 0x112233445566ULL;
+}
+
 int main(void)
 {
 	pad_manager_pointer = (u64)&empty_pad_manager;
 	test_recycled_usb_slot_enters_bt_mode();
 	test_missing_pairing_transport();
 	test_restore_is_deferred_and_bounded();
-	puts("PASS kernel reconnect regression tests");
+    test_bridge_ps_button();
+    test_bridge_battery();
+	puts("PASS kernel reconnect and bridge PS-button regression tests");
 	return 0;
 }

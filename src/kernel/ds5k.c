@@ -21,6 +21,29 @@ static int is_ds(u64 dev)
 	return pid == 0x0CE6 || pid == 0x0DF2;   /* DualSense, DualSense Edge */
 }
 
+/* Optional per-build allowlist: never claim every 054C:0268 device. The
+ * ESP32's pre-F4 generic report puts Guide at button 13 (byte 3, bit 4).
+ * This uses the same system PS flag as native_poll(), in report context. */
+#ifndef DS5K_BRIDGE_BDADDR
+#define DS5K_BRIDGE_BDADDR 0ULL
+#endif
+static int is_bridge(u64 dev)
+{
+#if DS5K_BRIDGE_BDADDR
+	u32 hi = (u32)(DS5K_BRIDGE_BDADDR >> 32);
+	u32 lo = (u32)DS5K_BRIDGE_BDADDR;
+	if (U16(dev, DEV_VID) != 0x054C || U16(dev, DEV_PID) != 0x0268 ||
+	    B8(dev, DEV_TRANSPORT) != 2)
+		return 0;
+	/* Keep this constant out of the payload's TOC (r2 is the kernel TOC). */
+	__asm__ volatile("" : "+r"(hi), "+r"(lo));
+	return resolve_bdaddr(S32(dev, DEV_ID)) == (((u64)hi << 32) | lo);
+#else
+	(void)dev;
+	return 0;
+#endif
+}
+
 static __attribute__((noinline)) struct ds5k_slot *slot_of(struct ds5k_ctx *c, u64 dev, int create)
 {
 	struct ds5k_slot *free = 0;
@@ -31,7 +54,8 @@ static __attribute__((noinline)) struct ds5k_slot *slot_of(struct ds5k_ctx *c, u
 			/* Object and HID id may both be recycled across USB/BT. A
 			 * cached USB slot must not suppress the BT mode-switch report. */
 			if (c->slot[i].id == S32(dev, DEV_ID) &&
-			    c->slot[i].usb == (B8(dev, DEV_TRANSPORT) == 1))
+			    c->slot[i].usb == (B8(dev, DEV_TRANSPORT) == 1) &&
+			    !(c->slot[i].ext == 2 && is_ds(dev)))
 				return &c->slot[i];
 			if (!create)
 				return 0;
@@ -224,6 +248,25 @@ long ds5k_report(u64 dev, u8 *buf, u64 len, u64 flag, u64 base)
 	long r;
 
 	c->n_report++;
+	if (!flag && buf && len == 49 && buf[0] == 1 &&
+	    buf[26] == 0x58 && buf[27] == 0x42 && buf[28] == 1 &&
+	    (c->enable & DS5K_EN_EXT) && is_bridge(dev)) {
+		u8 ps = (buf[3] >> 4) & 1;
+		/* Keep the generic decoder and next-read scheduling. Cache its
+		 * existing DS3 battery byte for VSH's separate ioctl-4 query. */
+		r = CALL4(c->orig_report, dev, buf, len, flag);
+		if (r >= 0 && (buf[30] <= 5 || buf[30] == 0xEE || buf[30] == 0xEF)) {
+			s = slot_of(c, dev, 1);
+			s->battery = buf[30];
+			s->ext = 2; /* bridge battery, distinct from DualSense packed status */
+			s->seen_tb = timebase();
+		}
+		if (r >= 0 && B8(dev, 0x2F4) != ps) {
+			B8(dev, 0x2F4) = ps;
+			B8(dev, DEV_NEWDATA) = 1;
+		}
+		return r;
+	}
 	if (flag || !buf || len < 10 || !is_ds(dev) || !(c->enable & DS5K_EN_EXT) || !c->rx_ok)
 		return CALL4(c->orig_report, dev, buf, len, flag);
 
@@ -318,6 +361,7 @@ long ds5k_report(u64 dev, u8 *buf, u64 len, u64 flag, u64 base)
 long ds5k_ioctl(u64 dev, u64 cmd, u64 a, u64 b, u64 cc, u64 base)
 {
 	struct ds5k_ctx *c = ctx_of(base);
+	int bridge = (c->enable & DS5K_EN_EXT) && is_bridge(dev);
 
 	if (is_ds(dev)) {
 		u8 cap = 0;
@@ -348,6 +392,13 @@ long ds5k_ioctl(u64 dev, u64 cmd, u64 a, u64 b, u64 cc, u64 base)
 	}
 	/* battery (ioctl 4, one byte), DS3 format: 0..5, 0xEE charging,
 	 * 0xEF full; the kernel answers it only for Move-like pads */
+	if (cmd == 4 && a && b == 1 && bridge) {
+		struct ds5k_slot *s = slot_of(c, dev, 0);
+		if (!s || s->ext != 2)
+			return CALL5(c->orig_ioctl, dev, cmd, a, b, cc);
+		*(volatile u8 *)a = s->battery;
+		return 0;
+	}
 	if ((u8)cmd == 4 && a && b == 1 && is_ds(dev)) {
 		struct ds5k_slot *s = slot_of(c, dev, 0);
 		u8 st, lv, v = 0;
@@ -365,7 +416,7 @@ long ds5k_ioctl(u64 dev, u64 cmd, u64 a, u64 b, u64 cc, u64 base)
 		/* device info (ioctl 2): flag 0x800, as the kernel gives the Move,
 		 * makes VSH offer "Turn Off the Controller" and "Controller
 		 * Settings" in the PS button menu (power-off is ioctl 6) */
-		if ((u8)cmd == 2 && a && b == 0x15 && r == 0 && is_ds(dev))
+		if ((u8)cmd == 2 && a && b == 0x15 && r == 0 && (is_ds(dev) || bridge))
 			*(volatile u8 *)(a + 0x13) |= 0x08;
 		return r;
 	}
