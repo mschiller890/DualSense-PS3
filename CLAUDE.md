@@ -25,8 +25,11 @@ Cobra 8.5 Release, webMAN MOD 1.47.48 and mmCM. The user confirmed reconnect
 and boot without the earlier hang after installing v2. Earlier 4.84/Rebug,
 German-language, virtual-pad and game-plugin instructions are superseded.
 
-Current console address was last confirmed as `10.0.0.76`; addresses can change.
-Do not assume the previous `10.0.0.75` or older LAN address is current.
+Current console address is `192.168.0.20` over direct Ethernet to laptop
+`192.168.0.10/24`. Wi-Fi previously used `10.0.0.130` through `.132`; those
+addresses are historical. Reconnect is open again as of 2026-12-28; read the
+updated handoff before relying on the earlier v2 success. The two authorized
+A/B restarts are complete; the bridge payload is restored.
 No network connection is required for local builds or documentation work.
 
 ## Files and invariants

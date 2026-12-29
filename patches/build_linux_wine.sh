@@ -18,7 +18,7 @@ if [ "$MODE" = "game" ]; then
   SRCS="libc.c util.c hook.c config.c sticks.c diag.c main.c"; LDLIBS="-lio_stub -lfs_stub"
 else
   EXTRA=""; AUTH=$AUTH_VSH
-  SRCS="libc.c util.c hook.c config.c ds4.c dualsense.c sticks.c padldd.c usb.c passthru.c diag.c main.c"
+  SRCS="libc.c util.c hook.c config.c ds4.c dualsense.c sticks.c padldd.c usb.c passthru.c paired_store.c paired_store_fs.c native.c diag.c main.c"
   LDLIBS="-lusbd_stub -lio_stub -lfs_stub -llv2_stub"
 fi
 CFLAGS="-include compat_pad.h -mprx -Os -ffunction-sections -fdata-sections -fno-builtin-printf -nodefaultlibs -std=gnu99 -Wall -Wno-unused-parameter -I $INCLUDE $EXTRA"

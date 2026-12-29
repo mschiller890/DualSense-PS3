@@ -4,7 +4,9 @@ ENTRY(_start)
 SECTIONS
 {
 	. = 0;
-	.text : { *(.text.start) *(.text .text.*) }
+	/* GCC -Os may outline register saves/restores into .sfpr. The raw
+	 * payload copies only .text, so these executable helpers belong here. */
+	.text : { *(.text.start) *(.text .text.*) *(.sfpr .sfpr.*) }
 	.opd  : { *(.opd) }
 	.rodata : { *(.rodata .rodata.*) }
 	.toc  : { *(.toc .got) }

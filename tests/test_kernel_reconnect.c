@@ -7,6 +7,7 @@
 #include "../../xbox2ps3/main/ps3_protocol.h"
 #include "../../xbox2ps3/main/xbox_hid_parse.h"
 #include "../../xbox2ps3/main/controller_mapping.h"
+#include "../../xbox2ps3/main/rumble.h"
 #define DS5K_BRIDGE_BDADDR 0xC0CDD68D8F4EULL
 
 /* Substitute kcommon's machine access boundary, not the payload algorithms. */
@@ -32,6 +33,8 @@ static u64 pm_table_pointer, ready_pointer, db_pointer, mutex_pointer;
 static u64 empty_pad_manager, pad_manager_pointer;
 static u64 transports[16];
 static unsigned timer_calls, record_calls, usb_sends, bt_sends;
+static u8 last_bt_output[80];
+static u64 last_bt_size, last_bt_address;
 static long timer_result;
 static u64 fake_bdaddr = 0x112233445566ULL;
 static long original_report_result;
@@ -81,7 +84,12 @@ static long host_call(u64 opd, u64 a, u64 b, u64 c, u64 d, u64 e)
 	if (opd == DS5K_OPD_BT_RECORD) record_calls++;
 	if (opd == DS5K_OPD_HID_INFO) memset((void *)(uintptr_t)b, 0, 64);
 	if (opd == DS5K_OPD_HID_SEND) usb_sends++;
-	if (opd == DS5K_OPD_L2CAP_SEND) bt_sends++;
+	if (opd == DS5K_OPD_L2CAP_SEND) {
+        bt_sends++;
+        last_bt_size = e; last_bt_address = a;
+        assert(e <= sizeof last_bt_output && c == 2);
+        memcpy(last_bt_output, (void *)(uintptr_t)d, e);
+    }
 	return 0;
 }
 #define CALL3(o,a,b,c) host_call((u64)(o),(u64)(a),(u64)(b),(u64)(c),0,0)
@@ -357,6 +365,58 @@ static void test_bridge_battery(void)
     fake_bdaddr = 0x112233445566ULL;
 }
 
+static void test_bridge_rumble(void)
+{
+    u8 image[DS5K_BIN_SIZE] __attribute__((aligned(16))) = {0};
+    u8 dev[0x380] __attribute__((aligned(16))) = {0};
+    u8 report[49], original[49], xbox[8];
+    struct ds5k_ctx *c = ctx_of((u64)image);
+    c->enable = DS5K_EN_EXT | DS5K_EN_RUMBLE;
+    c->orig_report = TEST_ORIG_REPORT; c->orig_ioctl = TEST_ORIG_IOCTL;
+    U16(dev, DEV_VID) = 0x054C; U16(dev, DEV_PID) = 0x0268;
+    S32(dev, DEV_ID) = 7; B8(dev, DEV_TRANSPORT) = 2;
+    fake_bdaddr = DS5K_BRIDGE_BDADDR;
+    original_report_result = original_ioctl_result = 0;
+    B8(dev, DEV_CAP70) = 3;
+    ds5k_ioctl((u64)dev, 0, 0, 0, 0, (u64)image);
+    assert(B8(dev, DEV_RUMBLE_OK) && !B8(dev, DEV_KOUT_OK));
+    assert((B8(dev, DEV_CAP70) & 11) == 11);
+    controller_state_t state = {.lx=17, .ly=81, .rx=182, .ry=239};
+    ps3_protocol_build_generic_input_report(&state, report);
+    memcpy(original, report, sizeof report);
+    B8(dev, DEV_RUMBLE) = 1;
+    B8(dev, DEV_MOTORS) = 1; B8(dev, DEV_MOTORS + 1) = 200;
+    bt_sends = usb_sends = 0;
+    ds5k_report((u64)dev, report, 49, 0, (u64)image);
+    assert(bt_sends == 1 && !usb_sends && last_bt_size == 50);
+    assert(last_bt_address == DS5K_BRIDGE_BDADDR);
+    assert(last_bt_output[0] == 0xA2 && last_bt_output[1] == 1);
+    assert(last_bt_output[3] == 255 && last_bt_output[4] == 1);
+    assert(last_bt_output[5] == 255 && last_bt_output[6] == 200);
+    assert(!B8(dev, DEV_RUMBLE) && !memcmp(original, report, sizeof report));
+    rumble_state_t rumble = {0};
+    assert(rumble_parse(&rumble, last_bt_output[1], last_bt_output + 2, last_bt_size - 2, 100));
+    assert(rumble_prepare(&rumble, 100, xbox) && xbox[3] == 78 && xbox[4] == 100);
+    rumble_complete(&rumble, true);
+    fake_time += 50 * TB_PER_MS;
+    B8(dev, DEV_RUMBLE) = 1;
+    B8(dev, DEV_MOTORS) = B8(dev, DEV_MOTORS + 1) = 0;
+    ds5k_report((u64)dev, report, 49, 0, (u64)image);
+    assert(bt_sends == 2 && last_bt_output[4] == 0 && last_bt_output[6] == 0);
+    assert(rumble_parse(&rumble, 1, last_bt_output + 2, 48, 200));
+    assert(rumble_prepare(&rumble, 200, xbox) && !xbox[3] && !xbox[4]);
+    c->enable = DS5K_EN_EXT;
+    ds5k_ioctl((u64)dev, 0, 0, 0, 0, (u64)image);
+    assert(!B8(dev, DEV_RUMBLE_OK) && !(B8(dev, DEV_CAP70) & 8));
+    B8(dev, DEV_RUMBLE) = 1;
+    ds5k_report((u64)dev, report, 49, 0, (u64)image);
+    assert(bt_sends == 2);
+    c->enable |= DS5K_EN_RUMBLE;
+    fake_bdaddr = 0x112233445566ULL;
+    ds5k_report((u64)dev, report, 49, 0, (u64)image);
+    assert(bt_sends == 2 && !usb_sends);
+}
+
 int main(void)
 {
 	pad_manager_pointer = (u64)&empty_pad_manager;
@@ -365,6 +425,7 @@ int main(void)
 	test_restore_is_deferred_and_bounded();
     test_bridge_ps_button();
     test_bridge_battery();
+    test_bridge_rumble();
 	puts("PASS kernel reconnect and bridge PS-button regression tests");
 	return 0;
 }

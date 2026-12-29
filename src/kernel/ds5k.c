@@ -130,7 +130,7 @@ static u32 lightbar_rgb(int port)
 	return 0;
 }
 
-/* Build and send output report 0x31. init: also release the lightbar from the
+/* Build bridge report 0x01 or DualSense report 0x31. init: also release the lightbar from the
  * pairing animation. The first valid 0x31 also switches the controller to
  * extended input reports. */
 static void send_output(struct ds5k_ctx *c, struct ds5k_slot *s, u64 dev, int init)
@@ -142,6 +142,14 @@ static void send_output(struct ds5k_ctx *c, struct ds5k_slot *s, u64 dev, int in
 
 	for (i = 0; i < OUT_LEN + 1; i++)
 		s->out[i] = 0;
+	if (s->ext == 2) {
+		/* Bridge output uses the standard DS3 motor fields. */
+		leds = 0;
+		s->out[0] = 0xA2;
+		o[0] = 1; o[2] = o[4] = 0xFF;
+		o[3] = s->small ? 1 : 0; o[5] = s->large;
+		goto bt_send;
+	}
 	if (s->usb) {
 		o = s->out;                          /* USB: report 0x02 = id + common */
 		o[0] = 0x02;
@@ -193,10 +201,12 @@ static void send_output(struct ds5k_ctx *c, struct ds5k_slot *s, u64 dev, int in
 	/* Straight to L2CAP on the HID interrupt channel: the kernel's HID send
 	 * path caps a report at 64 bytes (FUN_F325C) and has no SET_REPORT for
 	 * output reports over BT. */
+bt_send:
+	sync();
 	if (!s->bdaddr)
 		s->bdaddr = resolve_bdaddr(S32(dev, DEV_ID));
 	if (s->bdaddr)
-		r = CALL5(DS5K_OPD_L2CAP_SEND, s->bdaddr, 0, 2, s->out, OUT_LEN + 1);
+		r = CALL5(DS5K_OPD_L2CAP_SEND, s->bdaddr, 0, 2, s->out, s->ext == 2 ? 50 : OUT_LEN + 1);
 	else
 		r = -1;
 sent:
@@ -252,6 +262,16 @@ long ds5k_report(u64 dev, u8 *buf, u64 len, u64 flag, u64 base)
 	    buf[26] == 0x58 && buf[27] == 0x42 && buf[28] == 1 &&
 	    (c->enable & DS5K_EN_EXT) && is_bridge(dev)) {
 		u8 ps = (buf[3] >> 4) & 1;
+		if (c->enable & DS5K_EN_RUMBLE) {
+			B8(dev, DEV_KOUT_OK) = 0;
+			if (B8(dev, DEV_RUMBLE)) {
+				s = slot_of(c, dev, 1);
+				B8(dev, DEV_RUMBLE) = 0;
+				s->small = B8(dev, DEV_MOTORS);
+				s->large = B8(dev, DEV_MOTORS + 1);
+				s->pending = 1;
+			}
+		}
 		/* Keep the generic decoder and next-read scheduling. Cache its
 		 * existing DS3 battery byte for VSH's separate ioctl-4 query. */
 		r = CALL4(c->orig_report, dev, buf, len, flag);
@@ -260,6 +280,10 @@ long ds5k_report(u64 dev, u8 *buf, u64 len, u64 flag, u64 base)
 			s->battery = buf[30];
 			s->ext = 2; /* bridge battery, distinct from DualSense packed status */
 			s->seen_tb = timebase();
+			if (c->enable & DS5K_EN_RUMBLE) {
+				if (s->pending && timebase() - s->last_send_tb > SEND_GAP_MS * TB_PER_MS)
+					send_output(c, s, dev, 0);
+			}
 		}
 		if (r >= 0 && B8(dev, 0x2F4) != ps) {
 			B8(dev, 0x2F4) = ps;
@@ -363,10 +387,10 @@ long ds5k_ioctl(u64 dev, u64 cmd, u64 a, u64 b, u64 cc, u64 base)
 	struct ds5k_ctx *c = ctx_of(base);
 	int bridge = (c->enable & DS5K_EN_EXT) && is_bridge(dev);
 
-	if (is_ds(dev)) {
-		u8 cap = 0;
-		if (c->enable & DS5K_EN_PRESS)  cap |= 1;
-		if (c->enable & DS5K_EN_MOTION) cap |= 2;
+	if (is_ds(dev) || bridge) {
+		u8 cap = bridge ? B8(dev, DEV_CAP70) & 3 : 0;
+		if (!bridge && (c->enable & DS5K_EN_PRESS))  cap |= 1;
+		if (!bridge && (c->enable & DS5K_EN_MOTION)) cap |= 2;
 		if (c->enable & DS5K_EN_RUMBLE) cap |= 8;
 		B8(dev, DEV_CAP68) = (u8)(B8(dev, DEV_CAP68) | 0x30);
 		B8(dev, DEV_CAP70) = (u8)((B8(dev, DEV_CAP70) & ~0x0B) | cap);

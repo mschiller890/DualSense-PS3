@@ -107,3 +107,58 @@ and remotely as `ds5k-before-battery-8d1b52b7.bin` in the same plugin directory.
 The user authorized restart and then confirmed the XMB returned and the feature
 is working. Network-based post-restart verification timed out; runtime success
 is based on that user confirmation. See the candidate's `install-record.json`.
+
+## Rumble candidate
+
+**The original candidate in `build/rumble-candidate/` is withdrawn after a
+reported boot hang. Do not install its ZIP or payload.** Its `-Os` build
+generated register-save/restore helpers in `.sfpr`, but raw extraction copied
+only `.text`. Startup branched into zero padding instead of those helpers.
+The host C tests did not exercise the linked/packaged PowerPC instructions.
+
+The local correction folds `.sfpr` into `.text` in `src/kernel/payload.ld`.
+`tools/verify_kernel_payload.py` now rejects any other nonempty allocated
+executable section before packaging and compares raw and padded code with
+the complete ELF `.text` afterward, for standard and bridge payloads.
+
+The corrected local candidate is `build/rumble-packaging-fix/ds5k-bridge.bin`,
+also available as `src/kernel/ds5k-bridge.bin`: 8192 bytes, with 6140 code bytes
+below the unchanged `0x1C00` context. Only the missing helper range
+`0x178C..0x17FB` changes compared with the withdrawn image. Its SHA-256 is
+`4672b4bdf6e9e3b53ecd4bec7583c1e1120dfd9eac9cea7a49157f9b1b0d10f3`.
+Host regressions, packaging tests and static checks pass. The corrected payload
+was installed at `192.168.0.20` on 2026-12-29 and verified by FTP read-back.
+The internal boot list now contains webMAN followed by ds45pad. The existing
+VSH loader, ds5p and settings were verified unchanged; backups were retained.
+No reboot was issued by the agent. A subsequent console boot reached the
+payload hooks, and the user confirmed Xbox vibration from both the local
+ESP32 test and a PS3 gamepad tester, including stopping the motors. Live
+traces showed PS3 motor requests, 50-byte bridge sends and zero Xbox write
+failures. Results are in `build/rumble-packaging-fix/diagnostics/RUNTIME_RESULT.md`.
+The earlier post-fix complaint was not reproduced with both links connected;
+no extra firmware patch was made during this trace. The installation record is
+in `build/rumble-packaging-fix/` under the timestamped `install-*` directory.
+Local release files and the original withdrawn archive remain unchanged.
+
+The matching rumble build in `build/rumble-candidate/` adds the bridge to the
+existing actuator capability/rumble-allowed flags. It retains existing generic
+capability bits, disables the stock foreign-format output sender, and consumes
+the kernel motor request flag on the existing report path. The original input
+report bytes and read scheduling are preserved. No new firmware call addresses
+or context-layout changes are introduced.
+
+Bridge rumble uses DS3 output ID 1, with a 50-byte HID interrupt packet including
+A2 and report ID. The ESP32 maps this to Xbox Bluetooth output ID 3 and uses
+acknowledged, bounded, coalesced writes. The bridge-only target uses `-Os` to
+keep code below the unchanged 0x1C00 context offset; release targets retain
+their existing flags. Host tests exercise the actual payload's motor packet
+through the firmware rumble parser, including stop and disabled/other-device
+cases. The independent firmware OPD verification could not be repeated because
+the previously supplied 4.93 ELF is no longer present locally.
+
+The local Xbox test acknowledged active, refresh and stop writes with zero
+failures; a physical/gameplay result must be distinguished from those ACKs.
+Deployment and restart evidence is recorded in
+`build/rumble-candidate/install-status.json`. This update requires both ESP32
+firmware and the new PS3 payload. The older battery-only payload cannot provide
+actuator capability in the generic bridge path.

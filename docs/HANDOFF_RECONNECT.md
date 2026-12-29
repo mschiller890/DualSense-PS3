@@ -1,15 +1,34 @@
 # Maintenance handoff — working Native v2
 
-Updated 2026-12-22. **Reconnect is no longer an open reported bug.** The user
-confirmed that v2 reconnects and boots without the previous black-screen hang.
-Read [RELEASE_V2.md](RELEASE_V2.md) for executable identity and validation limits.
-This replaces the older unresolved-reconnect handoff; do not follow its
-speculative patch plan or re-ask already answered diagnostics without a new
-regression.
+Updated 2026-12-28. **The reconnect issue is open again.** The December 22
+success remains a historical result, not a long-term fix guarantee.
+Both original v2 and the bridge-enabled ds5k failed the latest wireless test
+with the ESP32 off; the bridge build was restored afterward. USB works.
+Current console address is `192.168.0.20` over direct Ethernet to the laptop
+at `192.168.0.10/24`. Earlier Wi-Fi DHCP addresses changed on each restart. Working checkout is now `/controllerstuff/PS3-Dualsense-main`.
+
+Live logging: `tools/reconnect_493_trace.py`, documented in
+[diagnostics](DIAGNOSTICO.md). It requires no payload update, `DIAG` change or
+reboot. Root cause remains unproven. Local evidence and the completed authorized
+comparison are in `build/console_logs/` and `build/reconnect-ab-v2/RESULT.md`.
+
+## Latest same-boot recovery
+
+After fresh XMB pairing on December 28, the user confirmed three controller-off/
+PS reconnects with ESP32 off, then a fourth with ESP32/Xbox active. Live state
+confirmed DualSense re-registering as P1 while the bridge remained P2. The
+coexistence recorder completed 11 samples without read errors. Payloads and
+SPRX were unchanged. This points to prior pairing state as a factor, without
+proving its exact mechanism. **One subsequent authorized reboot also retained wireless operation**, confirmed
+by the user and live input. In the post-reboot snapshot the bridge was P1 and
+DualSense P2; automatic connection order changed the assignments. No forced
+port policy was added. This does not establish every cold-boot/standby case.
+Do not apply a speculative fix to an already recovered session. Evidence:
+`build/console_logs/192.168.0.20/CURRENT_RESULT.md` and adjacent captures.
 
 ## Workspace and operating constraints
 
-Working directory: `/home/myslici-podlozka/Downloads/PS3-Dualsense-main`.
+Working directory: `/controllerstuff/PS3-Dualsense-main`.
 The maintained fork is https://github.com/mschiller890/DualSense-PS3.
 The owner authorized publication to that fork, superseding the earlier local-only
 restriction. Do not create pull requests or push upstream. Use English.
@@ -20,7 +39,7 @@ v3.1.6 PS2-only changes or rebuild everything from scratch.
 
 Console actions need authorization for their particular scope. Reading logs
 is not permission to change files or reboot. The working console's last
-confirmed address is `10.0.0.76`; query the user if it changes rather than
+confirmed address is `192.168.0.20` (wired); query the user if it changes rather than
 assuming a stale mount is live. Earlier `.75` captures are historical.
 
 ## Tested platform and current result
@@ -141,8 +160,78 @@ Preserve the internal list and put ds45pad after webMAN. Boot logs append at
 `/dev_hdd0/tmp/ds45pad_boot.txt`; `native_loop` is loader progress, not a test
 of every controller function. `DIAG` stays zero. The game SPRX is not required.
 
-No new fix is required by the current report. Preserve v2 and expand only the
-runtime scenarios the user wants checked. A future regression should start
-with current hashes, newest boot block and exact reproduction, not the
-superseded link-key hypothesis. Pre-rewrite documents are preserved locally
+Do not claim a new fix from the December 28 tests. Continue from current
+hashes, the newest boot block and timed reproduction. The previously reporting
+DualSense retained a valid HID record and matching stored/active key. Neither
+build produced new Bluetooth-converted reports during its failed test; no
+missing-key interception is justified by that evidence. Pre-rewrite documents are preserved locally
 under `build/docs-before-native-v2/` for historical reference only.
+
+
+## Pending persistence source hardening — 2026-12-29
+
+`src/paired_store.c`, `src/paired_store_fs.c` and the native integration now
+validate the legacy address list, stage and verify writes, recover/establish a
+backup and retain pending saves for retry. The source is host-tested only;
+**the running/distributed SPRX does not include it**. No kernel layout change,
+new signed plugin, deployment or reboot was performed for this work.
+Read [PAIRED_STORE_HARDENING.md](PAIRED_STORE_HARDENING.md) before building.
+
+
+## 2026-12-29 open-source plugin build environment
+
+The earlier PATH-only tool check missed `~/ps3dev` (GCC 13.2/PSL1GHT,
+`prxgen`, `make_sprx`, `sprxlinker`). A separate PS3DK v0.39.0 environment
+now lives at `/home/myslici-podlozka/ps3dk-v0.39.0/env.sh`. See
+[BUILD.md](BUILD.md) for its activation and `tools/build_ps3dk_candidate.sh`.
+All VSH sources compile with GCC 16.1.0; the persistence candidate passes
+`prx-gen check` and packages locally using the existing open-source packager.
+It is not installed or hardware-tested, and release SPRX copies are unchanged.
+The compiler/runtime transition and existing binary patches still need review
+before deployment. No console operation was performed for this tooling task.
+
+## 2026-12-29 rumble packaging correction
+
+External rumble work produced an installed candidate followed by a reported
+boot hang. Its recovery record and DO-NOT-INSTALL notice live in
+`build/rumble-candidate/`. Review proved that the `-Os` ELF called register
+save/restore helpers in `.sfpr`, while `.text`-only extraction omitted them.
+The binary had zero bytes at those branch targets, including the startup
+helper. Do not redeploy the original rumble ZIP.
+
+The linker now includes `.sfpr` in `.text`, and a packaging guard rejects
+omitted executable sections and mismatched ELF/raw/padded code. The rebuilt
+bridge candidate in `build/rumble-packaging-fix/` changes only the missing
+helper range, remains 8 KB, and passes host/static checks. Standard ds5k and
+ds5p builds also pass in an isolated build directory. The supplied 4.93 ELF
+is absent, so no fresh firmware-dependent check is claimed. Release files
+and console contents were not changed during this correction; its runtime
+status was initially untested; subsequent results are below. See
+[the bridge notes](ESP32_PS_BUTTON.md) for hashes.
+
+
+The user subsequently authorized installing the corrected payload and restoring
+its internal boot entry at 192.168.0.20. Both changes completed with FTP read-back
+verification on 2026-12-29; webMAN remains first. The installed VSH loader,
+ds5p and settings matched their snapshots and were retained. Verified backups
+are recorded in `build/rumble-packaging-fix/install-20261229-110711/install-status.json`.
+No reboot was issued by the agent. Subsequent boot and rumble results are
+recorded below.
+A recovery USB with an empty root boot_plugins.txt can override this internal
+boot list and needs removal before the user's normal boot test.
+
+
+### Subsequent Xbox rumble verification — 2026-12-29
+
+The corrected payload was observed loaded with intact helper code. The user
+confirmed physical vibration from the direct ESP32 command and PS3 gamepad
+tester, and confirmed the motors stop. The wired live trace observed the
+bridge actuator capability, PS3 motor requests, L2CAP return 50 and ESP32
+forwarding with zero observed Xbox write failures. Evidence:
+`build/rumble-packaging-fix/diagnostics/RUNTIME_RESULT.md` and adjacent captures.
+No extra firmware patch or PS3 file change/reboot occurred during diagnosis.
+The earlier post-fix complaint was not independently reproduced with both
+links connected; do not invent its root cause. Opening the ESP32 UART restarted
+the bridge and dropped its PS3 link. Keep one serial connection open during
+future traces and confirm both links before interpreting absent motor requests.
+This verifies the tester case, not every game, standby or reconnect sequence.

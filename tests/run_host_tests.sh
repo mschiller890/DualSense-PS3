@@ -4,6 +4,8 @@
 set -eu
 
 cd "$(dirname "$0")/.."
+mkdir -p /tmp/opencode
+python3 tests/test_kernel_packaging.py
 CC=${CC:-gcc}
 CFLAGS="-std=c99 -O2 -Wall -Wextra -Werror -fno-builtin -I tests/stubs"
 
@@ -15,6 +17,8 @@ run_test() {
 	"$exe"
 }
 
+run_test tests/test_paired_store.c src/paired_store.c
+run_test tests/test_native_persistence.c src/paired_store.c src/paired_store_fs.c
 run_test tests/test_config.c tests/run_config.c
 run_test tests/test_bt_native.c tests/run_stubs.c
 run_test tests/test_kernel_reconnect.c ../xbox2ps3/main/ps3_protocol.c \
