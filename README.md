@@ -1,63 +1,72 @@
 # PS3 DualSense — Native v2
 
-Native PS5 DualSense support for the PS3.
+Use a PlayStation 5 DualSense controller on a PlayStation 3, with native input support.
 
-The goal is simple: use a regular DualSense as a normal PS3 controller. Port 1, physical PS button, Sixaxis, rumble, battery reporting, USB pairing and Bluetooth reconnect.
+The goal of this project is to make the DualSense behave as close as possible to an actual PS3 controller. It runs on controller port 1 and supports the physical PS button, Sixaxis, rumble, battery reporting and both USB and Bluetooth connections.
 
-No virtual controller, port switching or button combinations.
+No virtual controller, port switching or button combinations required.
 
-**Current version: Native v2 (2026-12-22)**
+**Current release: Native v2 — December 22, 2026**
 
-Bluetooth reconnect is now fixed, and the previous black-screen startup issue is gone. The latest three recorded plugin starts successfully reached `native_loop`.
+Bluetooth reconnect is fixed, and the black-screen startup issue from earlier builds is resolved. All three most recently recorded plugin starts successfully reached `native_loop`.
 
 ## Features
 
-- Native input on controller port 1
+- Native controller input on port 1
 - Physical PS button
-- Sixaxis motion
+- Sixaxis motion controls
 - Rumble
 - Battery reporting
 - USB pairing and charging
-- USB/Bluetooth handover
+- USB to Bluetooth handover
 - Bluetooth reconnect after turning the controller off
 
-## Tested setup
+## Tested hardware
 
-| Component | Version |
+Native v2 has been tested on the following setup:
+
+| Component | Configuration |
 |---|---|
-| PS3 | CECH-2504B, 320 GB |
+| Console | PS3 CECH-2504B, 320 GB |
 | Firmware | Evilnat 4.93 CEX |
 | Cobra | 8.5 Release |
 | webMAN MOD | 1.47.48 |
 | Companion software | mmCM |
 | Controller | Standard DualSense (`054C:0CE6`) |
 
-This is the only configuration fully tested with Native v2.
+This is the only configuration I've fully tested with Native v2.
 
-DualSense Edge has some code paths, but USB pairing and full operation haven't been tested. DS4, third-party controllers, PS3HEN, other firmware versions and PS2 emulator support are also untested.
+There are some code paths for the DualSense Edge, but USB pairing and general operation haven't been verified. DS4 controllers, third-party controllers, PS3HEN, other firmware versions and PS2 emulator support are also untested.
 
-The older 4.84/Rebug notes are from an earlier development setup.
+The older 4.84/Rebug references in the repository are from an earlier development setup.
 
 ## Installation
 
-1. Back up your existing plugin folder and `/dev_hdd0/boot_plugins.txt`.
-2. Copy the contents of [`ps3_ready/plugins/ds45pad/`](ps3_ready/plugins/ds45pad/) to `/dev_hdd0/plugins/ds45pad/`.
-3. Keep your existing `ds5_paired.bin` if you've already paired the controller.
-4. Add the following line to your existing `boot_plugins.txt`:
+Before installing, make a backup of your existing plugin folder and `/dev_hdd0/boot_plugins.txt`.
+
+1. Copy the contents of [`ps3_ready/plugins/ds45pad/`](ps3_ready/plugins/ds45pad/) to `/dev_hdd0/plugins/ds45pad/`.
+2. If you've already paired your controller, keep your existing `ds5_paired.bin`.
+3. Add this line to your existing `boot_plugins.txt`:
 
 ```text
 /dev_hdd0/plugins/ds45pad/ds45pad_vsh.sprx
 ```
 
-Place it after webMAN and any other required plugins. Don't replace the entire boot list.
+Make sure the entry comes after webMAN and any other required plugins. Don't replace your entire boot plugin list.
 
-5. Reboot the PS3.
+4. Reboot your PS3.
 
-For initial pairing, connect the controller using a USB data cable and press PS. Once paired, unplug it and check wireless input.
+### First-time pairing
 
-To reconnect after turning the controller off, just briefly press PS.
+Connect the DualSense to the PS3 using a USB data cable and press the PS button.
+
+Once paired, disconnect the cable and check that wireless input works.
+
+After that, reconnecting is simple: briefly press the PS button after turning the controller back on.
 
 ### Required files
+
+The plugin directory should contain:
 
 ```text
 ds45pad_vsh.sprx
@@ -66,31 +75,41 @@ ds5p.bin
 ds45pad.txt
 ```
 
-`ds5_paired.bin` contains pairing data and should be kept between updates.
+`ds5_paired.bin` stores the controller pairing data. Keep it when updating the plugin if you don't want to pair again.
 
-`ds45pad_devices.txt` is a legacy parser reference. `ds45pad_game.sprx` is also retained for legacy use but isn't needed for Native v2. Don't load it.
+A couple of legacy files are still included in the repository:
+
+- `ds45pad_devices.txt` — reference file for the legacy parser.
+- `ds45pad_game.sprx` — older game-side plugin. Not required for Native v2 and should not be loaded alongside it.
 
 ## Recovery
 
-Have a FAT32 USB drive with an empty `boot_plugins.txt` ready before enabling the plugin.
+I'd recommend preparing a recovery USB before enabling the plugin.
 
-The repository includes one in [`recovery/`](recovery/).
+Format a USB drive as FAT32 and place an empty `boot_plugins.txt` in its root directory.
 
-If the PS3 gets stuck during startup, use the recovery USB to bypass the internal boot plugin list. Once the console starts, remove the ds45pad entry from the internal `boot_plugins.txt` and reboot.
+There's a ready-made copy in [`recovery/`](recovery/).
 
-This was tested on the CECH-2504B.
+If the console gets stuck during startup:
 
-Unplugging the recovery USB after startup won't load any plugins that were skipped.
+1. Insert the recovery USB.
+2. Start the PS3 so it bypasses the internal boot plugin list.
+3. Once the console has booted, remove the ds45pad entry from the internal `/dev_hdd0/boot_plugins.txt`.
+4. Reboot normally.
 
-## Logs
+This recovery method has been tested on the CECH-2504B.
 
-The boot log is located at:
+Removing the USB after startup won't cause the skipped plugins to load. You'll need to reboot after fixing the internal boot list.
+
+## Logs and troubleshooting
+
+The plugin writes its boot log to:
 
 ```text
 /dev_hdd0/tmp/ds45pad_boot.txt
 ```
 
-A normal startup should reach:
+A successful startup should reach these stages:
 
 ```text
 ds5k_hooked
@@ -98,61 +117,65 @@ ds5p_ret
 native_loop
 ```
 
-Keep `DIAG = 0`. The optional legacy input log isn't needed.
+Keep `DIAG = 0`. The optional legacy input log isn't needed for normal operation.
 
-See [`docs/DIAGNOSTICO.md`](docs/DIAGNOSTICO.md) for more details.
+For more detailed diagnostics, see [`docs/DIAGNOSTICO.md`](docs/DIAGNOSTICO.md).
 
-webMAN can blink the system LED during startup or scanning. That's normal. A persistent black screen or an unresponsive console isn't.
+**A note about the system LED:** webMAN can blink the LED during startup or device scanning. That's normal. A persistent black screen or an unresponsive console is not.
 
-## Native v2 changes
+## What changed in Native v2?
 
-The main fix was a wrong kernel mutex-lock descriptor.
+The main issue behind the reconnect problems turned out to be an incorrect kernel mutex-lock descriptor.
 
-The old address `0x512410` was incorrect. It has been replaced with `0x304CC0`, the descriptor for `FUN_135CC` in the supplied 4.93 LV2 ELF.
+The previous address, `0x512410`, was wrong. It has been replaced with `0x304CC0`, which points to `FUN_135CC` in the supplied 4.93 LV2 ELF.
 
-Other changes:
+The release also includes:
 
 - Firmware checks for all 26 hard-coded function descriptors.
-- Transport-null guards.
+- Additional transport-null guards.
 - USB/Bluetooth cache reset.
 - Deferred initial record restoration.
 
-The combined build was tested successfully. I haven't isolated which individual changes contributed to the reconnect fix.
+The combined build has been tested successfully. I haven't isolated which individual changes were responsible for fixing Bluetooth reconnect, so I'm keeping them together rather than attributing the fix to a single change.
 
-The VSH SPRX and shared payload layout haven't changed.
+The VSH SPRX and shared payload layout remain unchanged.
 
-One leftover: the internal log banner still says `1.0.1-ps-usb-candidate`. This is inherited from the previous build. Use the v2 payload hashes to identify the release.
+**One leftover:** the internal log banner still reports `1.0.1-ps-usb-candidate`. This is inherited from the previous build and doesn't identify the current release. Use the Native v2 payload hashes instead.
 
-The old v1 candidate is withdrawn.
+The old v1 candidate has been withdrawn.
 
 ## Documentation
 
-- [CFW installation](docs/INSTALAR_CFW.md)
-- [Release notes and SHA-256](docs/RELEASE_V2.md)
-- [Deployment README](ps3_ready/README.md)
-- [Recovery guide](recovery/README.md)
-- [Diagnostics](docs/DIAGNOSTICO.md)
-- [Architecture](docs/ARQUITETURA.md)
-- [Build instructions](docs/BUILD.md)
-- [Reconnect maintenance notes](docs/HANDOFF_RECONNECT.md)
-- [Console logs](docs/CONSOLE_LOG_REVIEW.md)
+There's more technical information in the repository if you want to dig into how things work:
+
+| Document | Description |
+|---|---|
+| [CFW installation](docs/INSTALAR_CFW.md) | Installing on custom firmware |
+| [Release notes and SHA-256](docs/RELEASE_V2.md) | Native v2 changes and file hashes |
+| [Deployment README](ps3_ready/README.md) | Deployment files and layout |
+| [Recovery guide](recovery/README.md) | Boot recovery instructions |
+| [Diagnostics](docs/DIAGNOSTICO.md) | Logs and troubleshooting |
+| [Architecture](docs/ARQUITETURA.md) | Plugin architecture |
+| [Build instructions](docs/BUILD.md) | Building the project |
+| [Reconnect maintenance notes](docs/HANDOFF_RECONNECT.md) | Bluetooth reconnect investigation |
+| [Console logs](docs/CONSOLE_LOG_REVIEW.md) | Recorded console testing |
 
 ## Development
 
-Repository: [mschiller890/DualSense-PS3](https://github.com/mschiller890/DualSense-PS3)
+**Repository:** [mschiller890/DualSense-PS3](https://github.com/mschiller890/DualSense-PS3)
 
-This is my fork, and development happens here. Please don't open pull requests against the original repositories.
+This is my fork, and all current development happens here. If you're interested in contributing, please open issues or discussions on this repository rather than submitting pull requests to the original projects.
 
-The current Linux environment can build the raw PowerPC64 payloads, but doesn't have a VSH plugin SDK. The existing working SPRX is therefore kept as-is. A generic ELF build isn't a replacement.
+The current Linux environment can build the raw PowerPC64 payloads, but doesn't have the VSH plugin SDK. Because of that, the existing working SPRX is kept as-is. A generic ELF build isn't a drop-in replacement.
 
 ## Credits
 
-Based on:
+This project builds on the work of:
 
 - [domyno6773/DualSense-PS3](https://github.com/domyno6773/DualSense-PS3)
 - [Dobridp/DS45Pad](https://github.com/Dobridp/DS45Pad)
 
-Also thanks to OsirisX for PS3xPAD, aldostools for webMAN MOD and the Linux `hid-playstation` contributors for their controller protocol work.
+Also thanks to OsirisX for PS3xPAD, aldostools for webMAN MOD, and the Linux `hid-playstation` contributors for their work on the DualSense protocol.
 
 ## License
 
