@@ -62,8 +62,8 @@ internal banner remains `1.0.1-ps-usb-candidate`. A generic PowerPC64 compiler
 can build the raw payloads but is not a configured VSH PRX build environment.
 The existing open-source installation at `~/ps3dev` contains GCC 13.2,
 PSL1GHT and packaging tools; it was absent from PATH. Its LP64 headers
-do not directly match this plugin. A separate compatible open-source build
-installation is now available; see the candidate workflow below.
+do not directly match this plugin. The separate experimental PS3DK VSH build
+was withdrawn after failing its console boot test.
 
 The source build entry points are `src/build.ps1`, `src/build.sh` and
 `src/Makefile`. They require a separately configured plugin environment and
@@ -83,51 +83,17 @@ Host regressions, sanitized host execution, static payload checks and matching
 hashes validate different things; none establishes broad hardware support.
 Keep runtime tests scoped and record their exact scenarios in release notes.
 
-## Paired-address store candidate (pending hardware validation)
 
-[Persistence hardening](PAIRED_STORE_HARDENING.md) adds two VSH-only source
-modules and CellFS calls. Its host tests pass, but the currently packaged SPRX
-does not include the change. A separate PS3DK candidate now compiles, passes
-`prx-gen check`, and packages with the existing open-source VSH packager.
-No release replacement or console installation is claimed.
-Use the configured plugin build/package workflow and validate its new imports
-and module layout before deployment. Payload files/layouts remain unchanged.
+## Withdrawn experimental VSH
 
+The experimental paired-address persistence VSH failed before XMB on
+2026-12-29 despite passing its host and static checks. Its persistence source,
+tests and PS3DK candidate build helper have been removed from the maintained
+branch at the user's request. Do not install a previously generated candidate.
+The failure's precise compiler/runtime cause is unproven.
 
-## Separate open-source PS3DK candidate workflow
-
-Installed locally on 2026-12-29, without replacing `~/ps3dev`:
-
-```sh
-source /home/myslici-podlozka/ps3dk-v0.39.0/env.sh
-DS45_VSH_PACKAGER=/home/myslici-podlozka/ps3dev/bin/make_sprx \
-  bash tools/build_ps3dk_candidate.sh
-```
-
-This uses PS3DK v0.39.0 PPU GCC 16.1.0, its ILP32/compact-OPD ABI,
-independent Cell-style headers, native PRX runtime and generated import
-archives. The upstream source, Linux host tools and PPU compiler archives
-were verified against their GitHub release SHA-256 digests before extraction.
-The pinned PSL1GHT header dependency is commit
-`f649a08fd536a9e27c08c7db2d93a2d7ee4c3bbe`, with PS3DK's patch series
-applied without fuzz; SDK headers are installed over those base headers.
-Native runtime and `sdk/liblv2` were built locally. Only the four needed
-import archives were generated: sys_fs, io, usbd and lv2. This is a plugin
-build environment, not an installation of every SDK/SPU library.
-
-The build script generates a syscall-name compatibility header, uses the
-SDK's real inline assembly, and omits the old SDK 192 pad compatibility
-header because PS3DK already declares the extended pad API. It writes only
-under `build/`, uses an explicit object list and runs `prx-gen check` before
-optional packaging. `DS45_VSH_PACKAGER` must name the existing open-source
-packager that implements `--pad`; the new SDK's different packaging interface
-is not silently substituted. No proprietary SDK executable is used.
-
-Static checks cover PRX segments, module identity, relocation records and
-import/export structure. The candidate imports cellUsbd, sysPrxForUser,
-sys_fs and sys_io, including a sysPrxForUser version-variable import used
-by the SDK runtime. Full import availability, runtime behavior and equivalence
-to the existing binary-patched plugin remain hardware/review gates. An output
-that passes the checker is not a verified replacement for the release SPRX.
-The kernel payloads are not rebuilt by this workflow. Do not copy this candidate
-into release/deployment directories or install it merely because it compiles.
+The console loader was restored and read-back verified against the working
+`781af38150cb92e59dfc14abb4d7bb72d0e4c9e5a47f3303071eb3f0d4ccb2c9`
+SPRX. The user disabled its boot entry; rollback preserves that choice. The
+corrected Xbox rumble payload, its packaging fix and tests remain intact.
+No experimental VSH binary was published in the repository.

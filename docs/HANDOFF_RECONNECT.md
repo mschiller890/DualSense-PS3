@@ -168,28 +168,6 @@ missing-key interception is justified by that evidence. Pre-rewrite documents ar
 under `build/docs-before-native-v2/` for historical reference only.
 
 
-## Pending persistence source hardening — 2026-12-29
-
-`src/paired_store.c`, `src/paired_store_fs.c` and the native integration now
-validate the legacy address list, stage and verify writes, recover/establish a
-backup and retain pending saves for retry. The source is host-tested only;
-**the running/distributed SPRX does not include it**. No kernel layout change,
-new signed plugin, deployment or reboot was performed for this work.
-Read [PAIRED_STORE_HARDENING.md](PAIRED_STORE_HARDENING.md) before building.
-
-
-## 2026-12-29 open-source plugin build environment
-
-The earlier PATH-only tool check missed `~/ps3dev` (GCC 13.2/PSL1GHT,
-`prxgen`, `make_sprx`, `sprxlinker`). A separate PS3DK v0.39.0 environment
-now lives at `/home/myslici-podlozka/ps3dk-v0.39.0/env.sh`. See
-[BUILD.md](BUILD.md) for its activation and `tools/build_ps3dk_candidate.sh`.
-All VSH sources compile with GCC 16.1.0; the persistence candidate passes
-`prx-gen check` and packages locally using the existing open-source packager.
-It is not installed or hardware-tested, and release SPRX copies are unchanged.
-The compiler/runtime transition and existing binary patches still need review
-before deployment. No console operation was performed for this tooling task.
-
 ## 2026-12-29 rumble packaging correction
 
 External rumble work produced an installed candidate followed by a reported
@@ -235,3 +213,28 @@ links connected; do not invent its root cause. Opening the ESP32 UART restarted
 the bridge and dropped its PS3 link. Keep one serial connection open during
 future traces and confirm both links before interpreting absent motor requests.
 This verifies the tester case, not every game, standby or reconnect sequence.
+
+
+
+## Withdrawn experimental VSH — 2026-12-29
+
+The user authorized trying a newly built VSH with paired-address file recovery.
+Host/static checks passed, but the console froze on the waves before XMB;
+the new boot log contained only startup markers. This candidate is withdrawn.
+Its exact ABI/runtime failure remains unproven. At the user's request the
+experimental persistence implementation, tests and PS3DK build helper were
+removed from the maintained repository branch. Do not reinstall saved binaries.
+
+The working VSH was restored over FTP and read-back verified as SHA-256
+`781af38150cb92e59dfc14abb4d7bb72d0e4c9e5a47f3303071eb3f0d4ccb2c9`.
+The user removed ds45pad from boot_plugins.txt; that disabled state was
+preserved, leaving webMAN only. The corrected rumble payload and settings
+were verified unchanged. No further reboot was issued during rollback.
+
+The original primary paired-address file was unchanged by the failed trial.
+A trial-created validated backup was removed when it matched the exact staged
+copy; the pre-trial state had no such backup. Original metadata snapshots and
+rollback records remain private under
+`build/paired-store-hardening-20261229/console-trial-20261229-172202/`.
+Preflight found a malformed legacy entry, but that is not proof of the earlier
+reconnect root cause. Do not silently rewrite the user's pairing metadata.

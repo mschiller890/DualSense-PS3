@@ -33,5 +33,3 @@ Pre-rewrite documentation is preserved locally under
 and installation steps are not current instructions. The static disassembly
 capture [RECONNECT_493_EVIDENCE.txt](RECONNECT_493_EVIDENCE.txt) is research
 evidence, not a controller runtime log or current release manifest.
-
-- [Paired-address persistence hardening — source only](PAIRED_STORE_HARDENING.md)

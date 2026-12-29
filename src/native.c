@@ -22,6 +22,7 @@
 #include <sys/syscall.h>
 #include <stddef.h>
 #include <string.h>
+#include <cell/cell_fs.h>
 
 #include "ds45pad.h"
 #include "kernel/ds5k.h"
@@ -86,7 +87,7 @@ void native_poll(void)
 
 	/* Check every tick: a USB pairing is rare, and the file must be written
 	 * before the user can pull the cable / reboot. paired_save() only does
-	 * I/O when n_paired changes or backup recovery needs repair. */
+	 * I/O when n_paired changes. */
 	paired_save();
 	mgr = lv2_peek(HGM_MGR_PP);
 	if (!is_kptr(mgr))
@@ -137,16 +138,13 @@ void native_poll(void)
 static uint64_t s_known[DS5P_KNOWN];   /* DS45_PAIRED_FILE */
 static int      s_nknown;
 static uint64_t s_pctx;                /* ds5p context in LV2, 0 = none */
-static int s_store_needs_repair;
-typedef char pair_capacity_matches[(DS45_STORE_MAX == DS5P_KNOWN) ? 1 : -1];
 
 void native_load_kernel(void)
 {
 	static uint8_t img[DS5K_BIN_SIZE] __attribute__((aligned(16)));
 	uint64_t residence = 0;
 	int64_t r;
-	int n, store;
-	unsigned known_count = 0;
+	int n;
 
 	if (lv2_peek(DS5K_VTABLE + DS5K_VT_REPORT) != DS5K_OPD_REPORT ||
 	    lv2_peek(DS5K_VTABLE + DS5K_VT_READ) != DS5K_OPD_READ ||
@@ -178,17 +176,8 @@ void native_load_kernel(void)
 	}
 	/* the pads paired by cable before: the kernel keeps only their link key
 	 * across a reboot, ds5p puts their BT record back */
-	store = ds45_pair_load(&ds45_pair_fs, s_known, &known_count);
-	s_nknown = (int)known_count;
-	s_store_needs_repair = store == DS45_PAIR_RECOVERED || store == DS45_PAIR_UNBACKED;
-	if (store == DS45_PAIR_RECOVERED)
-		ds45_boot_mark("ds5p_store_RECOVERED");
-	else if (store == DS45_PAIR_UNBACKED)
-		ds45_boot_mark("ds5p_store_BACKUP_NEEDED");
-	else if (store == DS45_PAIR_INVALID)
-		ds45_boot_mark("ds5p_store_INVALID");
-	else if (store == DS45_PAIR_READ_FAILED)
-		ds45_boot_mark("ds5p_store_READ_FAILED");
+	n = ds45_read_file(DS45_PAIRED_FILE, (char *)s_known, sizeof s_known);
+	s_nknown = n > 0 ? n / 8 : 0;
 	memcpy(img + DS5P_CTX_OFF + offsetof(struct ds5p_ctx, known), s_known, sizeof s_known);
 	r = run_payload(img, sizeof img, &residence);
 	ds45_boot_mark_hex("ds5p_ret", (uint32_t)r);
@@ -203,76 +192,30 @@ void native_load_kernel(void)
 static void paired_save(void)
 {
 	static uint32_t s_seen;
-	static int s_store_error;
-	static unsigned s_retry_polls;
-	uint64_t mac, next[DS5P_KNOWN], disk[DS5P_KNOWN], pending[DS5P_KNOWN];
-	unsigned disk_count = 0;
+	static int s_write_failed;
+	uint64_t mac, next[DS5P_KNOWN];
 	uint32_t n, seen;
-	int i, k, next_n, store;
+	int i, k, next_n, fd;
+	uint64_t bytes, written;
 
 	if (!s_pctx)
 		return;
-	if (s_retry_polls) {
-		s_retry_polls--;
-		return;
-	}
 	n = (uint32_t)(lv2_peek(s_pctx + offsetof(struct ds5p_ctx, n_paired)) >> 32);
-	if (n > DS5P_KNOWN) {
-		if (s_store_error != DS45_PAIR_INVALID) {
-			s_store_error = DS45_PAIR_INVALID;
-			ds45_boot_mark("ds5p_store_INVALID_COUNT");
-		}
-		s_retry_polls = 100;
+	if (n > DS5P_KNOWN)
+		n = DS5P_KNOWN;
+	if (n <= s_seen)
 		return;
-	}
-	if (n <= s_seen && !s_store_needs_repair)
-		return;
-
-	/* Snapshot and validate published kernel entries before filesystem I/O. */
-	for (seen = s_seen; seen < n; seen++) {
-		pending[seen] = lv2_peek(s_pctx + offsetof(struct ds5p_ctx, paired) + 8 * seen);
-		if (!ds45_pair_address_valid(pending[seen])) {
-			if (s_store_error != DS45_PAIR_INVALID) {
-				s_store_error = DS45_PAIR_INVALID;
-				ds45_boot_mark("ds5p_store_INVALID_ADDRESS");
-			}
-			s_retry_polls = 100;
-			return;
-		}
-	}
 
 	/* Build the new list locally and commit s_seen only after the file has
 	 * been written. If cellFsOpen/Write fails (for example /dev_hdd0 not ready
-	 * yet), a later poll retries instead of silently forgetting the pad. */
-	/* Refresh before merging: startup recovery may have used a backup, or
-	 * a previous read may have failed. Never save an older RAM baseline over
-	 * a now-readable primary that contains additional controllers. */
-	store = ds45_pair_load(&ds45_pair_fs, disk, &disk_count);
-	if (store == DS45_PAIR_READ_FAILED) {
-		if (s_store_error != store) {
-			s_store_error = store;
-			ds45_boot_mark("ds5p_store_READ_FAILED");
-		}
-		s_retry_polls = 100;
-		return;
-	}
-	if (store == DS45_PAIR_OK || store == DS45_PAIR_RECOVERED || store == DS45_PAIR_UNBACKED) {
-		memcpy(next, disk, sizeof next);
-		next_n = (int)disk_count;
-	} else {
-		memcpy(next, s_known, sizeof next);
-		next_n = s_nknown;
-	}
-	if (n <= s_seen && store == DS45_PAIR_OK) {
-		memcpy(s_known, next, sizeof next);
-		s_nknown = next_n;
-		s_store_needs_repair = 0;
-		s_store_error = 0;
-		return;  /* A readable, backed-up primary needs no repair. */
-	}
+	 * yet), the next tick retries instead of silently forgetting the pad. */
+	memcpy(next, s_known, sizeof next);
+	next_n = s_nknown;
 	seen = s_seen;
 	for (; seen < n; seen++) {
-		mac = pending[seen];
+		mac = lv2_peek(s_pctx + offsetof(struct ds5p_ctx, paired) + 8 * seen);
+		if (!mac)
+			continue;
 		for (i = 0; i < next_n && next[i] != mac; i++)
 			;
 		if (i < next_n) {                     /* known: make it the newest */
@@ -289,19 +232,28 @@ static void paired_save(void)
 		next[next_n++] = mac;
 	}
 
-	store = ds45_pair_save(&ds45_pair_fs, next, (unsigned)next_n);
-	if (store != DS45_PAIR_OK) {
-		if (s_store_error != store) {
-			s_store_error = store;
-			ds45_boot_mark_hex("ds5p_store_SAVE_FAILED", (uint32_t)store);
+	bytes = (uint64_t)next_n * 8;
+	if (cellFsOpen(DS45_PAIRED_FILE, CELL_FS_O_WRONLY | CELL_FS_O_CREAT |
+	               CELL_FS_O_TRUNC, &fd, NULL, 0) != CELL_FS_SUCCEEDED) {
+		if (!s_write_failed) {
+			s_write_failed = 1;
+			ds45_boot_mark("ds5p_save_OPEN_FAILED");
 		}
-		s_retry_polls = 100;  /* About 1s at the default poll rate; avoid disk hammering. */
-		return;  /* known[], s_seen stay uncommitted for the retry. */
+		return;
 	}
+	if (cellFsWrite(fd, next, bytes, &written) != CELL_FS_SUCCEEDED ||
+	    written != bytes) {
+		cellFsClose(fd);
+		if (!s_write_failed) {
+			s_write_failed = 1;
+			ds45_boot_mark("ds5p_save_WRITE_FAILED");
+		}
+		return;
+	}
+	cellFsClose(fd);
 	memcpy(s_known, next, sizeof next);
 	s_nknown = next_n;
 	s_seen = seen;
-	s_store_error = 0;
-	s_store_needs_repair = 0;
+	s_write_failed = 0;
 	ds45_boot_mark_hex("ds5p_saved", (uint32_t)s_nknown);
 }
