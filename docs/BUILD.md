@@ -1,99 +1,72 @@
-# Build and verify Native v2
+# Building DS45Pad
 
-Installation uses the supplied binaries; building is only necessary for a
-source change. Payload building and VSH SPRX building are separate workflows.
+## Kernel payloads
 
-## Available local payload toolchain
+The raw PowerPC64 payloads (`ds5k`, `ds5p`, `ds4k`, `ds4p`) and `nex` build
+with a PowerPC64 GCC toolchain such as `powerpc64-linux-gnu-` or PSL1GHT
+`ppu-`, Python 3, and binutils:
 
-The available `powerpc64-linux-gnu-gcc` and binutils reproduced both previous
-payloads byte-for-byte before edits. The project Makefile also accepts a
-PSL1GHT-style `ppu-` prefix in another configured environment. Python 3 and a
-host C compiler are needed for packaging/checks and host regressions.
+```sh
+make -C src/kernel PREFIX=powerpc64-linux-gnu- all
+make -C src/kernel PREFIX=powerpc64-linux-gnu- check
+```
 
-From the workspace root:
+`make all` builds `ds5k.bin`, `ds5p.bin`, `ds4k.bin`, `ds4p.bin` and
+`nex.bin`. Each payload is 8192 bytes except `nex.bin`; context/template
+limits are in `src/kernel/ds5k.h`:
+
+- `ds5k`: code below `DS5K_CTX_OFF` (`0x19F0`)
+- `ds5p`: code below `DS5P_TPL_OFF` (`0x1B80`), template there, context `0x1DF0`
+- `ds4k`: code below `DS4K_CTX_OFF` (`0x1800`)
+- `ds4p`: code below `DS4P_TPL_OFF` (`0x1B30`), template there, context `0x1DA0`
+
+Packaging runs `tools/verify_kernel_payload.py` before extraction and after
+padding. All allocated executable sections must be inside `.text`; GCC's
+`.sfpr` register-save/restore helpers are folded into `.text` by
+`src/kernel/payload.ld`. Raw and padded output must match the complete ELF
+`.text`. The check also rejects non-empty `.rodata`/`.toc`/`.got`/`.data`/
+`.bss` and TOC (`r2`) use.
+
+The standard release payloads are prebuilt and copied byte-identically between
+`src/kernel/` and `ps3_ready/plugins/ds45pad/`. Standard `-O2` builds may be
+larger than the 4.84 context limit with newer GCC; use the packaged release
+binaries unless deliberately updating them with a size check.
+
+### Bridge variant
+
+The Xbox-to-PS3 ESP32 bridge payload is a separate address-specific build:
+
+```sh
+make -C src/kernel PREFIX=powerpc64-linux-gnu- \
+    BRIDGE_BDADDR=0xC0CDD68D8F4EULL bridge
+```
+
+It uses `-Os`, writes `src/kernel/ds5k-bridge.bin` without overwriting the
+standard payloads, and runs the same packaging/size checks. Omitting
+`BRIDGE_BDADDR` keeps bridge code compiled out. See
+[`ESP32_PS_BUTTON.md`](ESP32_PS_BUTTON.md).
+
+### Firmware check
+
+`make -C src/kernel firmware-check LV2_ELF=/path/to/lv2.elf` checks the
+hard-coded kernel OPDs/TOCs against the exact decrypted LV2 image. Firmware
+images are not distributed; do not claim this check passed without the file.
+
+## VSH plugin
+
+Building `src/ds45pad_vsh.sprx` requires the proprietary Sony Cell SDK PPU
+toolchain (`ppu-lv2-gcc`) and `scetool`. See the comments in `src/Makefile`,
+`src/build.sh` and `src/build.ps1`. The working prebuilt SPRX is kept in
+`src/ds45pad_vsh.sprx` and `ps3_ready/plugins/ds45pad/ds45pad_vsh.sprx`;
+a generic PowerPC64 compiler cannot reproduce the PRX build.
+
+## Host checks
 
 ```sh
 sh tests/run_host_tests.sh
-python3 tests/test_reconnect_dump.py
-make -C src/kernel PREFIX=powerpc64-linux-gnu- all
-make -C src/kernel firmware-check LV2_ELF=/tmp/opencode/lv2_493.elf
 ```
 
-The firmware check reads the existing decrypted 4.93 ELF and checks its SHA-256
-identity plus all 26 OPD descriptors and kernel TOCs. That ELF is a local
-analysis input, not a distributed dependency. If it is unavailable, state that
-the firmware check was not run; a host-test pass cannot replace it.
-
-## Required payload checks
-
-- Both raw binaries must be exactly 8192 bytes.
-- ds5k code must stay below `0x1C00`.
-- ds5p code must stay below `0x1900`; preserve the `0x26E`-byte template there
-  and the context at `0x1B80`.
-- No nonempty payload `.rodata`, `.toc`, `.got`, `.data` or `.bss` dependencies.
-  `make ... all` includes the section/TOC check and works with mawk.
-- Check direct branch targets and stub offsets, initial context zero-fill,
-  template bytes, and exact equality of source/deployment binary copies.
-- Run the firmware-dependent OPD check after changing hard-coded kernel calls.
-
-For this release, code sizes are `0x18B4` (ds5k) and `0x189C` (ds5p).
-Detailed verification is saved locally in
-`build/reconnect-candidate/STATIC_VERIFICATION.txt`.
-
-Raw packaging also runs `tools/verify_kernel_payload.py` before extraction
-and after padding. All allocated executable sections must be inside `.text`,
-and raw/packed bytes must match its complete ELF contents. The linker folds
-GCC's `.sfpr` register-save/restore helpers into `.text`; dropping that section
-broke the first `-Os` rumble candidate even though host and TOC checks passed.
-That archive is withdrawn. The correction stays in `build/rumble-packaging-fix/`
-with console boot and gamepad-tester vibration/stop now confirmed on the
-user’s setup; see [the bridge notes](ESP32_PS_BUTTON.md). This is not broad
-gameplay or standby/reconnect coverage.
-
-After an authorized payload change and successful checks, copy both `.bin`
-files from `src/kernel/` to `ps3_ready/plugins/ds45pad/`, update the manifest
-and release notes, and rebuild release archives. Reboot the console only when
-explicitly authorized; payloads are resident until reboot.
-
-## Existing VSH SPRX
-
-v2 retains `src/ds45pad_vsh.sprx` unchanged, matching its packaged copy. Its
-internal banner remains `1.0.1-ps-usb-candidate`. A generic PowerPC64 compiler
-can build the raw payloads but is not a configured VSH PRX build environment.
-The existing open-source installation at `~/ps3dev` contains GCC 13.2,
-PSL1GHT and packaging tools; it was absent from PATH. Its LP64 headers
-do not directly match this plugin. The separate experimental PS3DK VSH build
-was withdrawn after failing its console boot test.
-
-The source build entry points are `src/build.ps1`, `src/build.sh` and
-`src/Makefile`. They require a separately configured plugin environment and
-module packaging tools. Do not run proprietary SDK executables as an agent.
-Do not claim these source builds reproduce the existing patched SPRX bytes;
-they were not used to produce v2's unchanged plugin.
-
-If a future change alters loader/context layout or the SPRX, it needs a
-separate compatible plugin build/package verification. Verify module layout,
-relocations, TOC mappings and branch targets with the appropriate established
-tools before deployment. An `SCE` magic prefix alone is not sufficient proof.
-
-## Runtime validation
-
-The user confirmed v2 reconnect and boot recovery on the documented console.
-Host regressions, sanitized host execution, static payload checks and matching
-hashes validate different things; none establishes broad hardware support.
-Keep runtime tests scoped and record their exact scenarios in release notes.
-
-
-## Withdrawn experimental VSH
-
-The experimental paired-address persistence VSH failed before XMB on
-2026-12-29 despite passing its host and static checks. Its persistence source,
-tests and PS3DK candidate build helper have been removed from the maintained
-branch at the user's request. Do not install a previously generated candidate.
-The failure's precise compiler/runtime cause is unproven.
-
-The console loader was restored and read-back verified against the working
-`781af38150cb92e59dfc14abb4d7bb72d0e4c9e5a47f3303071eb3f0d4ccb2c9`
-SPRX. The user disabled its boot entry; rollback preserves that choice. The
-corrected Xbox rumble payload, its packaging fix and tests remain intact.
-No experimental VSH binary was published in the repository.
+This runs the payload packaging unit tests and the real kernel bridge C code
+against host memory/calls with the ESP32 protocol/mapping/rumble sources.
+It requires sibling `../xbox2ps3/main/` sources. Host tests do not replace
+console validation.

@@ -51,6 +51,14 @@ wake_stub:	/* timer from ds5k: wake(dev, base) */
 	addi	4,4,_start-2b
 	b	ds5p_wake
 
+import_stub:	/* timer: import(0, base) */
+	mflr	0
+	bl	2f
+2:	mflr	4
+	mtlr	0
+	addi	4,4,_start-2b
+	b	ds5p_import
+
 /* USB pairing thunks, reached by "b"/"bl" patched into the pairing manager.
  * They use only the register they produce and cr7 (dead at each site). */
 match_thunk:	/* FUN_E2EDC, VID 054C, r0 = PID: return 1 for the DualSense */
@@ -136,11 +144,43 @@ reg_stub:	/* replaces "bl FUN_FB66C" in FUN_E3D00 (12 args, r3 vid, r4 pid) */
 	ori	12,12,0xb66c
 	mtctr	12
 	bctr
+repair_thunk:	/* FUN_E4F6C, replaces "b 0xE5034" (already paired with this
+		 * host: done without SET). A DualSense whose link key the
+		 * plugin lacks (the PS2 emulator needs it) pairs again once:
+		 * fresh key, which ds5p hands over. r29 = pairing object */
+	lhz	0,0x12(29)
+	cmplwi	7,0,0x0ce6
+	bne	7,3f
+	mflr	0
+	std	0,16(1)
+	stdu	1,-128(1)
+	mr	3,29			/* need_key(obj, base) */
+	bl	2f
+2:	mflr	4
+	addi	4,4,_start-2b
+	bl	ds5p_need_key
+	addi	1,1,128
+	ld	0,16(1)
+	mtlr	0
+	cmpwi	7,3,0
+	bne	7,1f
+3:	lis	12,0x8000
+	sldi	12,12,32
+	oris	12,12,0x000e
+	ori	12,12,0x5034		/* as before: done */
+	mtctr	12
+	bctr
+1:	lis	12,0x8000
+	sldi	12,12,32
+	oris	12,12,0x000e
+	ori	12,12,0x50a4		/* bl FUN_E4988: SET feature, new key */
+	mtctr	12
+	bctr
 
 	.balign 8
-stub_table:	/* offsets from _start, read by pair_entry (indexes 3..12) */
+stub_table:	/* offsets from _start, read by pair_entry (indexes 3..14) */
 	.quad 0, 0, 0
 	.quad match_thunk-_start, getid_thunk-_start, setid_thunk-_start
 	.quad done_thunk-_start, reg_stub-_start, handover_stub-_start
 	.quad rec_stub-_start, attach_stub-_start, defer_stub-_start
-	.quad wake_stub-_start
+	.quad wake_stub-_start, repair_thunk-_start, import_stub-_start

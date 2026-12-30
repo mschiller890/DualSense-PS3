@@ -16,9 +16,7 @@ recovery/*ORIGINAL*
 sdk/
 *.7z
 re/
-
-# Private analysis, console captures and generated artifacts
-/build/
+ps2_netemu/scetool/*
 __pycache__/
 *.py[cod]
 *.elf
@@ -32,4 +30,6 @@ ds5_paired.bin
 *.key
 /keys
 /data/
-/ps3_ready/reconnect_rollback/*.bin
+
+# Private analysis, console captures and generated artifacts
+/build/

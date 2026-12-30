@@ -332,13 +332,9 @@ void ds45_inject_bt_pad(uint64_t r_w0, uint64_t r_w1)
 		ds45_boot_mark(in_game ? "STATE_IN_GAME" : "STATE_IN_VSH");
 		if (in_game) {
 			s_vsh_menu_open = 0;
-			/* Legacy-only opt-in. Syscall 573 has been observed to stop
-			 * apps/games from loading; never enable it implicitly. */
-			if (g_cfg.insert_into_game) {
-				for (i = 0; i < DS45_MAX_PADS; i++) {
-					if (g_pads[i].in_use && g_pads[i].handle >= 0)
-						ldd_set_insert_into_game(&g_pads[i], 1);
-				}
+			for (i = 0; i < DS45_MAX_PADS; i++) {
+				if (g_pads[i].in_use && g_pads[i].handle >= 0)
+					ldd_set_insert_into_game(&g_pads[i], 1);
 			}
 		}
 	}
@@ -535,17 +531,15 @@ void ds45_process_bt_input(uint32_t port_no, CellPadData *data)
 	    (data->button[g_cfg.bt_ps_code] & g_cfg.bt_ps_mask))
 		ps_pressed = 1;
 
-	/* Substitute combos are legacy opt-in only; NONE must leave every button
-	 * untouched and never synthesize a PS press. */
-	if (g_cfg.bt_ps_combo == DS45_PSCOMBO_SELECT_START &&
-	    (d1 & (DS45_CTRL_SELECT | DS45_CTRL_START)) == (DS45_CTRL_SELECT | DS45_CTRL_START)) {
+	/* Combo 1: CREATE + OPTIONS (SELECT + START) */
+	if ((d1 & (DS45_CTRL_SELECT | DS45_CTRL_START)) == (DS45_CTRL_SELECT | DS45_CTRL_START)) {
 		combo_select_start = 1;
 		ps_pressed = 1;
 		s_mask_ss_frames = 12; /* keep masking for ~200ms on release */
 	}
 
-	if (g_cfg.bt_ps_combo == DS45_PSCOMBO_L3_R3 &&
-	    (d1 & (DS45_CTRL_L3 | DS45_CTRL_R3)) == (DS45_CTRL_L3 | DS45_CTRL_R3)) {
+	/* Combo 2: L3 + R3 */
+	if ((d1 & (DS45_CTRL_L3 | DS45_CTRL_R3)) == (DS45_CTRL_L3 | DS45_CTRL_R3)) {
 		combo_l3_r3 = 1;
 		ps_pressed = 1;
 		s_mask_lr_frames = 12;

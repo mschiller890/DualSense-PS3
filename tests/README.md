@@ -1,49 +1,35 @@
-# Host checks for Native v2
+# Host checks
 
 From the workspace root:
 
 ```sh
 sh tests/run_host_tests.sh
-python3 tests/test_reconnect_dump.py
 ```
 
-The shell runner compiles real configuration, legacy guard and payload C
-against host-side substitutions. It covers native defaults, forbidden legacy
-fallbacks/combos, transport reuse/disappearance and deferred record-restore
-behavior. The kernel tests also passed host sanitizers during v2 verification.
-The Python suite uses synthetic memory images to check the local dump reader,
-including absent state, malformed lists, counters and output redaction.
+The runner executes two checks:
 
-These are not console tests. The original bad mutex OPD passed host mocks,
-so firmware addresses need the separate check:
+- `test_kernel_packaging.py` exercises `tools/verify_kernel_payload.py`. It
+  rejects orphan `.sfpr` and unknown executable sections, mismatched raw/packed
+  code, context overflow and truncated ELF files. Real cross-builds run the same
+  guard before extraction and after padding.
+- `test_bridge.c` compiles the real `src/kernel/ds5k.c` with bridge support
+  enabled against host memory/call substitutions and the actual ESP32 generic
+  report builder, battery mapper and rumble parser from the sibling
+  `../xbox2ps3/main/` sources. It covers Guide press/hold/release, unchanged
+  report forwarding, wrong addresses/transports/IDs/lengths, native Sony report
+  rejection, every valid DS3 battery code, malformed/failed reports, menu
+  capability reporting, object reuse, and 50-byte bridge rumble output/stop.
+
+These are not console tests. The payload still needs a real-address bridge build:
 
 ```sh
-make -C src/kernel firmware-check LV2_ELF=/tmp/opencode/lv2_493.elf
+make -C src/kernel PREFIX=powerpc64-linux-gnu- \
+    BRIDGE_BDADDR=0xC0CDD68D8F4EULL bridge
 ```
 
-That command requires the existing exact decrypted 4.93 ELF. No firmware or
-private controller data is distributed with the tests. The older
-`run_bt_native.ps1` is stale and is not the supported test runner.
-Current runtime results are recorded in `docs/RELEASE_V2.md`.
+The bridge build uses `-Os` and verifies that `.sfpr` helpers are folded into
+`.text` and that code fits below `DS5K_CTX_OFF` (`0x19F0`). Omitting
+`BRIDGE_BDADDR` leaves standard payloads untouched. The firmware-dependent OPD
+check needs a matching decrypted 4.93 LV2 ELF and is separate.
 
-The shell runner also executes `test_kernel_packaging.py`. It checks rejection
-of orphan `.sfpr` and unknown executable sections, mismatched raw/packed code,
-context overflow and truncated ELF files. Real cross-builds run the same guard
-before extraction and after padding. Host C tests alone cannot detect missing
-linked PowerPC helper instructions, as seen in the withdrawn rumble candidate.
-
-The kernel suite also feeds the bridge's real generic report builder into the
-PS-button hook. It checks Guide press/hold/release, unchanged report forwarding,
-wrong addresses/transports/IDs/lengths, native Sony report rejection, and no
-DualSense output for the bridge. See [the candidate guide](../docs/ESP32_PS_BUTTON.md).
-
-The bridge battery regression also exercises the actual BLE-percent mapper and
-ESP32 generic report builder through the PS3 report hook and ioctl-4 reply.
-It checks every valid DS3 battery code, malformed/failed reports, menu capability
-reporting, wrong addresses/transports, disabled extensions, new HID IDs and
-DualSense object reuse. The native DualSense battery conversion is retained.
-The PS3-side candidate uses the existing slot/context ABI and requires a separate
-console test after installation and restart.
-
-The full shell runner needs the sibling `../xbox2ps3` sources for its bridge
-regressions. The executable-section packaging guard remains enabled.
+See [the bridge guide](../docs/ESP32_PS_BUTTON.md).

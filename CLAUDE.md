@@ -1,50 +1,50 @@
-# Project working instructions — Native v2
+# Project working instructions — DS45Pad / PS3 DualSense
 
 ## Scope and communication
 
 - Use English and keep user-facing replies concise.
-- Publish only to `https://github.com/mschiller890/DualSense-PS3` when requested.
-  Do not create pull requests or push to upstream repositories. Use the local
-  Git identity `mschiller890 <mschiller890@gmail.com>`.
-  Do not import upstream PS2-only changes or rebuild the project from scratch.
-- Preserve the working v2 binaries unless a concrete change is requested.
-  Documentation changes must not change executable behavior.
-- Do not run proprietary SDK executables. The user may run their own
-  appropriately configured plugin build environment.
+- Publish only when requested. Do not create commits, pull requests or pushes
+  unless explicitly asked. Keep all work local/uncommitted by default.
+- Do not modify the sibling `/controllerstuff/xbox2ps3` project unless asked;
+  the PS3 repo only consumes its protocol/mapping/rumble sources in host tests.
+- Do not credit external feature sources until the user says so.
+- Never claim runtime success from host tests. Record console tests and log
+  evidence separately, with remaining coverage limits.
 - Console uploads, boot-list edits, LED changes and reboots are distinct
   actions. Obtain authorization for console changes; never infer permission
   to reboot from permission to inspect logs or upload a file.
-- Never claim runtime success from host tests. Record user test results and
-  log evidence separately, with remaining coverage limits.
+- Do not run proprietary SDK executables. The user runs any needed plugin
+  build environment.
 
 ## Current baseline
 
-Read `docs/RELEASE_V2.md` and `docs/HANDOFF_RECONNECT.md` first.
-The standard DualSense works in native mode on CECH-2504B / Evilnat 4.93 CEX,
-Cobra 8.5 Release, webMAN MOD 1.47.48 and mmCM. The user confirmed reconnect
-and boot without the earlier hang after installing v2. Earlier 4.84/Rebug,
-German-language, virtual-pad and game-plugin instructions are superseded.
-
-Current console address is `192.168.0.20` over direct Ethernet to laptop
-`192.168.0.10/24`. Wi-Fi previously used `10.0.0.130` through `.132`; those
-addresses are historical. Reconnect is open again as of 2026-12-28; read the
-updated handoff before relying on the earlier v2 success. The two authorized
-A/B restarts are complete; the bridge payload is restored.
-No network connection is required for local builds or documentation work.
+The tree contains the merged multi-controller implementation: DualSense,
+DualSense Edge and DualShock 4 on the 4.84 CEX kernel payloads (`ds5k`, `ds5p`,
+`ds4k`, `ds4p`), the PS2 emulator installer (`ps2_netemu/` + `nex.bin`), and
+the Xbox-to-PS3 ESP32 bridge hooks guarded by `DS5K_BRIDGE_BDADDR`.
 
 ## Files and invariants
 
-- VSH plugin: `src/ds45pad_vsh.sprx` and its identical packaged copy.
-- Payloads: `src/kernel/ds5k.bin`, `src/kernel/ds5p.bin`, and identical copies
-  under `ps3_ready/plugins/ds45pad/`.
-- Each payload is exactly 8192 bytes. ds5k code stays below `0x1C00`.
-  ds5p code stays below its template at `0x1900`; context stays at `0x1B80`.
-- Do not change context offsets or structure layout without updating and
-  verifying the plugin loader. v2 required no SPRX change.
-- The correct 4.93 lock OPD is `0x304CC0`, not the withdrawn `0x512410`.
-- Keep `MODE = NATIVE`, `DIAG = 0`, `INSERT_INTO_GAME = 0`,
-  `ALLOW_INSERT_COMBO = 0`, `BT_PS_COMBO = NONE`, and `MAX_PADS = 1`.
-  Native mode must not fall back to a virtual pad.
+- VSH plugin: `src/ds45pad_vsh.sprx` and its identical packaged copy in
+  `ps3_ready/plugins/ds45pad/`.
+- Release payloads: `src/kernel/{ds5k,ds5p,ds4k,ds4p}.bin`, each 8192 bytes,
+  copied identically to `ps3_ready/plugins/ds45pad/`. Standard release payloads
+  are prebuilt and must keep working.
+- Limits: `ds5k` code below `0x19F0`; `ds5p` below template at `0x1B80`;
+  `ds4k` below `0x1800`; `ds4p` below template at `0x1B30`. `nex` links at
+  `0x2D0000` (`nex.ld`).
+- Bridge build is separate: `make -C src/kernel PREFIX=powerpc64-linux-gnu-
+  BRIDGE_BDADDR=0xC0CDD68D8F4EULL bridge` creates `src/kernel/ds5k-bridge.bin`
+  with `-Os`; bridge code is guarded by `#if DS5K_BRIDGE_BDADDR` and must not
+  affect standard builds. It is address-specific and must not replace standard
+  release binaries in `ps3_ready/`.
+- `src/kernel/payload.ld` folds `.sfpr` into `.text`; `tools/verify_kernel_payload.py`
+  verifies executable sections and padded output. Keep both.
+- Keep the 4.84 kernel OPD/table addresses in `ds5k.h` consistent with the
+  packaged payloads.
+- Config defaults live in `ps3_ready/plugins/ds45pad/ds45pad.txt`; `DIAG = 0`.
+- `tools/fnmatch.py` from research was renamed `tools/lv2_fnmatch.py` so it
+  does not shadow Python's stdlib `fnmatch`.
 
 ## Build and verification
 
@@ -52,28 +52,23 @@ From the workspace root:
 
 ```sh
 sh tests/run_host_tests.sh
-python3 tests/test_reconnect_dump.py
 make -C src/kernel PREFIX=powerpc64-linux-gnu- all
-make -C src/kernel firmware-check LV2_ELF=/tmp/opencode/lv2_493.elf
+make -C src/kernel PREFIX=powerpc64-linux-gnu- \
+    BRIDGE_BDADDR=0xC0CDD68D8F4EULL bridge
 ```
 
-The firmware check requires the existing decrypted 4.93 ELF; do not silently
-skip it and claim firmware verification. `/tmp` is temporary. Do not distribute
-firmware images, private dumps, keys, or the user's paired-controller file.
-Detailed build limitations and packaging checks are in `docs/BUILD.md`.
-The stale `tests/run_bt_native.ps1` is not the supported host-test entry point.
+`make bridge` requires `BRIDGE_BDADDR`; use the user's bridge address. The host
+runner needs sibling `../xbox2ps3/main/` sources for bridge regressions.
+`make -C src/kernel firmware-check LV2_ELF=...` requires an exact decrypted 4.84
+LV2 ELF and is separate from host tests. Do not distribute firmware images,
+private dumps, keys or paired-controller files.
 
 ## Console operation and recovery
 
-Native files live in `/dev_hdd0/plugins/ds45pad/`. Append the ds45pad VSH path
-after the existing webMAN entry in `/dev_hdd0/boot_plugins.txt`; preserve the
-rest of the list and keep a verified backup. No game-process plugin is needed.
+Plugin files live in `/dev_hdd0/plugins/ds45pad/`. Append the ds45pad VSH path
+after webMAN in `/dev_hdd0/boot_plugins.txt`; preserve the rest of the list and
+keep a verified backup. PS2 game support uses `ps2_netemu/install_ps2_netemu.bat`.
 
-The boot log is `/dev_hdd0/tmp/ds45pad_boot.txt`. It appends across boots;
-inspect the latest `start` block. `native_loop` confirms loader progress, not
-controller reconnection. Keep optional input diagnostics off.
-
-A FAT32 USB with an empty root `boot_plugins.txt` bypassed the hang on this
-console. If FTP is unreachable during a freeze, say remote recovery did not
-succeed and use that recovery path; do not claim a boot-list change occurred.
-The confirmed fault was a software boot hang, not a diagnosed hardware YLOD.
+Boot log: `/dev_hdd0/tmp/ds45pad_boot.txt`. A FAT32 USB with an empty root
+`boot_plugins.txt` bypasses plugin loading for recovery. Do not claim a
+boot-list change or reboot occurred without explicit authorization.

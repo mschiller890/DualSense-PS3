@@ -1,119 +1,127 @@
-# Native v2 diagnostics
+# Modo diagnóstico
 
-## Boot log
+Existem duas coisas que nenhuma documentação responde e só o console responde:
+onde o botão PS aparece (se aparecer) no caminho Bluetooth, e como os eixos do
+sixaxis do DS4/DualSense correspondem aos do DualShock 3.
 
-The plugin appends to `/dev_hdd0/tmp/ds45pad_boot.txt` across starts. Read the
-latest `start` block, not just the beginning of the file. The retained SPRX
-still prints `1.0.1-ps-usb-candidate`; identify v2 by its binary hashes.
+O modo diagnóstico responde as duas.
 
-A completed recorded native start includes:
+## Ligando
 
-```text
-start
-...
-ds5k_load
-ds5k_ret=0x00000001
-ds5k_res_lo=...
-ds5k_hooked
-ds5p_ret=0x00000001
-ds5p_res_lo=...
-ds5p_known=0x00000001
-native_loop
+Em `ds45pad.txt`:
+
+```
+DIAG = 1
 ```
 
-The saved count can be zero or another valid count. These return markers are
-the observed loader values, not standalone proof of controller functionality.
-`ds5p_saved=...` means paired addresses were persisted. The latest v2 capture
-reached `native_loop` with one saved controller; the user confirmed reconnect.
+Reinicie o plugin. Tudo vai para `/dev_hdd0/tmp/ds45pad_diag.txt` — puxe pelo
+FTP do webMAN. Toda vez que um código do relatório muda, uma linha é gravada.
 
-## Symptom checklist
+Ele amostra `cellPadGetData()` **e** `cellPadGetRawData()`, porque a variante
+crua às vezes carrega códigos que a normal descarta — e é exatamente ali que o
+botão PS pode estar escondido.
 
-| Symptom | First check |
+Desligue depois: o arquivo cresce rápido.
+
+---
+
+## Achando o botão PS no Bluetooth
+
+1. Pareie o controle e mande para a porta 7 (`Reatribuir controles`).
+2. `DIAG = 1`, reinicie o plugin.
+3. Aperte **só o botão PS**, uma vez, e espere dois segundos.
+4. Abra o arquivo.
+
+A lista de portas sai primeiro e diz qual é qual:
+
+```
+--- portas ---
+max=7 conectados=2
+porta 0  status=0x0001  setting=0x0006  cap=0x001F  type=5  [CONFORME]
+porta 6  status=0x0001  setting=0x0006  cap=0x0000  type=0  [GENERICO]
+```
+
+`[GENERICO]` é o seu DS4/DualSense. `[CONFORME]` é o controle virtual criado
+pelo plugin — ignore.
+
+Agora procure o que mudou quando você apertou PS:
+
+```
+data porta 6:  [2]=0x0100
+```
+
+Isso é um achado: código **2**, bit **0x0100**. Coloque no `ds45pad.txt`:
+
+```
+BT_PS_CODE = 2
+BT_PS_MASK = 0x0100
+BT_PS_COMBO = NONE
+```
+
+Botão PS real no Bluetooth, sem combinação.
+
+**Se nada aparecer** ao apertar PS, o firmware realmente descarta o botão e não
+há o que fazer pelo lado do software — fique com `BT_PS_COMBO`. Esse é o
+resultado mais provável, mas vale os trinta segundos de teste.
+
+O mesmo procedimento funciona para o clique do touchpad e para as paletas do
+DualSense Edge.
+
+---
+
+## Calibrando o sixaxis
+
+Só faz sentido por USB (no Bluetooth não há movimento nenhum).
+
+O plugin já converte a magnitude corretamente — o DS4/DualSense reportam
+8192 unidades por g, o DualShock 3 usa 113 em torno do centro 512. O que pode
+estar errado é a **direção** de cada eixo, que não está documentada.
+
+Teste rápido, sem ler arquivo nenhum: pegue um jogo com sixaxis evidente
+(qualquer um com minigame de inclinação; o menu do *flOw* ou *Super Stardust HD*
+servem bem) e observe:
+
+| Sintoma | Correção em `ds45pad.txt` |
 |---|---|
-| No new boot-log block | Boot-list entry, correct path, plugin enabled, boot bypass |
-| `ds5k_no_file` / `ds5p_no_file` | Required payload path and exactly 8192 bytes |
-| Log stops after `ds5k_hooked` | Preserve log; check installed v2 hashes; recover if frozen |
-| `native_loop` but input/reconnect fails | Record USB/BT state and exact disconnect method |
-| Green/yellow LED, responsive XMB | May be webMAN startup/scan activity |
-| Persistent black screen / unresponsive system | Treat as a boot hang; use recovery USB |
-| FTP/HTTP timeout | Do not assume remote edits worked; recover locally first |
+| Inclinar para a esquerda move para a direita | `INVERT_X = 1` |
+| Inclinar para frente move para trás | `INVERT_Y = 1` |
+| Girar o controle responde ao contrário | `INVERT_G = 1` |
+| Inclinar de lado responde como se fosse para frente | `SWAP_XY = 1` |
+| Reage de menos | Suba `ACCEL_SCALE` (ex.: `150`) |
+| Reage demais / treme | Desça `ACCEL_SCALE` (ex.: `70`) |
 
-Read `/dev_hdd0/boot_plugins.txt` before assuming the plugin loaded. A working
-boot with only webMAN listed does not validate ds45pad. Keep unrelated entries
-when disabling the controller plugin. Do not conflate this software hang with
-a diagnosed hardware YLOD condition.
+`GYRO_SCALE` é o mais provável de precisar de ajuste, porque o campo `SENSOR_G`
+do DS3 não tem equivalência física limpa com o giroscópio dos controles novos —
+o valor atual é uma estimativa deliberada.
 
-## Optional input log
+---
 
-Keep `DIAG = 0` for the native release. `ds45pad_diag.txt` is an optional
-legacy input log and may be absent. Older instructions to enable it, assign
-port 7 or invent a PS-button combination do not apply. Native mode has its
-own PS handling and does not run the legacy diagnostics loop.
+## Descobrindo o VID/PID de um controle não oficial
 
-## Continuous reconnect trace
+Ligue `DIAG = 1`, plugue o controle e procure no arquivo. Se o plugin não o
+reconheceu, ele não aparece — nesse caso use um PC (`lsusb` no Linux, o
+Gerenciador de Dispositivos no Windows) e adicione a linha em
+`ds45pad_devices.txt`:
 
-The reconnect regression was reproduced again on 2026-12-28 with both original
-v2 and the later ESP32 bridge payload, including with the ESP32 powered off.
-USB works; initial wireless connection currently fails before new Bluetooth
-input reaches ds5k. The bridge payload was restored after the comparison.
-The root cause is not yet established. Historical v2 success does not validate
-this new scenario.
-
-Fresh XMB pairing later recovered four tested off/reconnect cycles in the
-same boot, including one with the ESP32 bridge active on P2. No payload change
-was made. One subsequent authorized reboot also retained working wireless operation.
-This remains limited validation, not a permanent-fix guarantee. The bridge
-claimed P1 and DualSense P2 after that boot; record actual port assignments
-separately from connection success. Retain the working captures.
-
-Use the read-only recorder described in [tools/README.md](../tools/README.md):
-
-```sh
-python3 tools/reconnect_493_trace.py CONSOLE_IP --duration 120 --interval 1 \
-  --output build/reconnect-trace.jsonl
+```
+0x054c, 0x0ce6, DUALSENSE
 ```
 
-Start recording before pressing PS. Mark the attempt time, try reconnecting,
-and keep the trace through the shutdown. If useful, connect by USB afterward
-and record the recovery in the same session. Leave `DIAG=0`; this recorder
-reads kernel structures instead of consuming pad reports. It requires the
-existing webMAN memory view and rejects unsupported firmware signatures.
+Escolha `DS4` ou `DUALSENSE` conforme o formato de relatório que o clone imita —
+na dúvida, tente os dois; o errado simplesmente não produz entrada nenhuma.
 
-No full LV1 dump is needed for this HID/BT investigation. A full LV2 dump is
-also unnecessary for the state recorder; it fetches bounded pages and saves
-only decoded state. Its periodic key checks emit booleans, never key bytes.
-This polling trace can miss transient HCI events and cannot supply an exact
-Bluetooth disconnect reason by itself.
+---
 
-The existing log extraction found `ds45pad_boot.txt`, `cfw_settings.log` and
-`hfw_settings.log` under `/dev_hdd0/tmp/`. No kernel log file was found in the
-checked root/tmp listings. The local Cobra 8.5 source's debug implementation
-uses UDP 18194 and its ordinary CEX release build does not link that debug
-module. An initial 25-second probe accepted no packets from the configured console IP;
-that probe did not accept Cobra broadcasts sourced from `0.0.0.0`. Use the
-recorder's explicit `--udp-interface` option for that case. This does not justify
-installing a different Cobra build or claiming all native logging is absent.
+## Nada funciona
 
-## Local dump comparison if needed
+Em ordem:
 
-`tools/reconnect_493_dump.py` reads raw live LV2 memory files locally. Inputs
-must begin at kernel base `0x8000000000000000` at file offset zero; ELF images
-are not accepted. The analyzer checks expected layout words and pointers.
-
-Capture working, controller-off and failed-reconnect states within one boot,
-without re-pairing between them, using the console's existing dump facility.
-Keep the raw files local, then run:
-
-```sh
-python3 tools/reconnect_493_dump.py working.bin off.bin failed.bin > reconnect-report.json
-```
-
-Share only the JSON summary. It reports device aliases, key-presence and
-consistency booleans, HID-record validity, connection state and available
-payload counters. It does not emit key bytes, key hashes or MAC addresses.
-Snapshots can miss transient events; malformed/inconsistent lists are rejected,
-and uncaptured payload memory is explicitly reported.
-
-For a report, include installed hashes, latest boot-log block, firmware,
-controller model, disconnect method, blink duration, brief input/LED behavior,
-and whether USB or reboot changes the result. Inspect before changing settings.
+1. **Nenhum aviso no XMB ao iniciar** → o plugin não carregou. Confira o
+   caminho no `boot_plugins.txt` e se o SPRX foi assinado.
+2. **Aviso aparece, controle não faz nada por USB** → outro plugin de controle
+   pode ter pegado o device antes. Descarregue o PS3xPAD se estiver instalado.
+3. **Funciona no XMB, não no jogo** → as syscalls 573/574 não estão disponíveis;
+   confirme que o Cobra/Mamba está ativo.
+4. **Jogo específico recusa o controle** → tente `CAPABILITY_MASK = 0xFFFF`.
+5. **Dois controles respondendo ao mesmo tempo (Bluetooth)** → falta reatribuir
+   o controle físico para a porta 7.

@@ -1,5 +1,5 @@
 /*
- * ds5k payload (LV2 4.93 CEX, loaded by Cobra 0x6CE1). See ds5k.h.
+ * ds5k payload (LV2 4.84 CEX, loaded by Cobra 0x6CE1). See ds5k.h.
  *
  * No TOC use: no globals, no literals, kernel calls through OPD addresses.
  * r2 is the kernel TOC in every hook (our OPDs carry it).
@@ -23,26 +23,24 @@ static int is_ds(u64 dev)
 
 /* Optional per-build allowlist: never claim every 054C:0268 device. The
  * ESP32's pre-F4 generic report puts Guide at button 13 (byte 3, bit 4).
- * This uses the same system PS flag as native_poll(), in report context. */
+ * This uses the same system PS flag as the native read path, in report context. */
 #ifndef DS5K_BRIDGE_BDADDR
 #define DS5K_BRIDGE_BDADDR 0ULL
 #endif
+#if DS5K_BRIDGE_BDADDR
 static int is_bridge(u64 dev)
 {
-#if DS5K_BRIDGE_BDADDR
 	u32 hi = (u32)(DS5K_BRIDGE_BDADDR >> 32);
 	u32 lo = (u32)DS5K_BRIDGE_BDADDR;
+
 	if (U16(dev, DEV_VID) != 0x054C || U16(dev, DEV_PID) != 0x0268 ||
 	    B8(dev, DEV_TRANSPORT) != 2)
 		return 0;
 	/* Keep this constant out of the payload's TOC (r2 is the kernel TOC). */
 	__asm__ volatile("" : "+r"(hi), "+r"(lo));
 	return resolve_bdaddr(S32(dev, DEV_ID)) == (((u64)hi << 32) | lo);
-#else
-	(void)dev;
-	return 0;
-#endif
 }
+#endif
 
 static __attribute__((noinline)) struct ds5k_slot *slot_of(struct ds5k_ctx *c, u64 dev, int create)
 {
@@ -51,11 +49,11 @@ static __attribute__((noinline)) struct ds5k_slot *slot_of(struct ds5k_ctx *c, u
 
 	for (i = 0; i < DS5K_SLOTS; i++) {
 		if (c->slot[i].dev == dev) {
-			/* Object and HID id may both be recycled across USB/BT. A
-			 * cached USB slot must not suppress the BT mode-switch report. */
-			if (c->slot[i].id == S32(dev, DEV_ID) &&
-			    c->slot[i].usb == (B8(dev, DEV_TRANSPORT) == 1) &&
-			    !(c->slot[i].ext == 2 && is_ds(dev)))
+			if (c->slot[i].id == S32(dev, DEV_ID)
+#if DS5K_BRIDGE_BDADDR
+			    && !(c->slot[i].ext == 2 && is_ds(dev))
+#endif
+			)
 				return &c->slot[i];
 			if (!create)
 				return 0;
@@ -142,6 +140,7 @@ static void send_output(struct ds5k_ctx *c, struct ds5k_slot *s, u64 dev, int in
 
 	for (i = 0; i < OUT_LEN + 1; i++)
 		s->out[i] = 0;
+#if DS5K_BRIDGE_BDADDR
 	if (s->ext == 2) {
 		/* Bridge output uses the standard DS3 motor fields. */
 		leds = 0;
@@ -150,6 +149,7 @@ static void send_output(struct ds5k_ctx *c, struct ds5k_slot *s, u64 dev, int in
 		o[3] = s->small ? 1 : 0; o[5] = s->large;
 		goto bt_send;
 	}
+#endif
 	if (s->usb) {
 		o = s->out;                          /* USB: report 0x02 = id + common */
 		o[0] = 0x02;
@@ -201,12 +201,19 @@ static void send_output(struct ds5k_ctx *c, struct ds5k_slot *s, u64 dev, int in
 	/* Straight to L2CAP on the HID interrupt channel: the kernel's HID send
 	 * path caps a report at 64 bytes (FUN_F325C) and has no SET_REPORT for
 	 * output reports over BT. */
+#if DS5K_BRIDGE_BDADDR
 bt_send:
+#endif
 	sync();
 	if (!s->bdaddr)
 		s->bdaddr = resolve_bdaddr(S32(dev, DEV_ID));
 	if (s->bdaddr)
-		r = CALL5(DS5K_OPD_L2CAP_SEND, s->bdaddr, 0, 2, s->out, s->ext == 2 ? 50 : OUT_LEN + 1);
+#if DS5K_BRIDGE_BDADDR
+		r = CALL5(DS5K_OPD_L2CAP_SEND, s->bdaddr, 0, 2, s->out,
+		          s->ext == 2 ? 50 : OUT_LEN + 1);
+#else
+		r = CALL5(DS5K_OPD_L2CAP_SEND, s->bdaddr, 0, 2, s->out, OUT_LEN + 1);
+#endif
 	else
 		r = -1;
 sent:
@@ -249,19 +256,42 @@ static void update_port(struct ds5k_ctx *c, struct ds5k_slot *s, u64 dev)
 	(void)c;
 }
 
+/* to the kernel's decoder, then the PS button: the read path turns
+ * dev+0x2F4 into the system's PS button (menu, also in the PS2 emulator,
+ * where VSH and the plugin are gone) */
+static __attribute__((noinline)) long pass(struct ds5k_ctx *c, u64 dev, u8 *buf, u64 len, u64 flag)
+{
+	long r = CALL4(c->orig_report, dev, buf, len, flag);
+	u64 st = U64(dev, DEV_STATE);
+	u8 ps;
+
+	if (st) {
+		ps = (*(volatile u32 *)st & 0x1000) ? 1 : 0;
+		if (B8(dev, DEV_PSFLAG) != ps) {
+			B8(dev, DEV_PSFLAG) = ps;
+			trace(c, 'P', ps, 0, dev);
+		}
+	}
+	if (c->enable & DS5K_EN_MOTION)      /* motion alone leaves the decoded */
+		B8(dev, DEV_NEWDATA) = 1;    /* state equal: flag every report */
+	return r;
+}
+
 long ds5k_report(u64 dev, u8 *buf, u64 len, u64 flag, u64 base)
 {
 	struct ds5k_ctx *c = ctx_of(base);
 	struct ds5k_slot *s;
 	u8 sh[10];
 	u64 now;
-	long r;
 
 	c->n_report++;
+#if DS5K_BRIDGE_BDADDR
 	if (!flag && buf && len == 49 && buf[0] == 1 &&
 	    buf[26] == 0x58 && buf[27] == 0x42 && buf[28] == 1 &&
 	    (c->enable & DS5K_EN_EXT) && is_bridge(dev)) {
 		u8 ps = (buf[3] >> 4) & 1;
+		long r;
+
 		if (c->enable & DS5K_EN_RUMBLE) {
 			B8(dev, DEV_KOUT_OK) = 0;
 			if (B8(dev, DEV_RUMBLE)) {
@@ -285,18 +315,21 @@ long ds5k_report(u64 dev, u8 *buf, u64 len, u64 flag, u64 base)
 					send_output(c, s, dev, 0);
 			}
 		}
-		if (r >= 0 && B8(dev, 0x2F4) != ps) {
-			B8(dev, 0x2F4) = ps;
+		if (r >= 0 && B8(dev, DEV_PSFLAG) != ps) {
+			B8(dev, DEV_PSFLAG) = ps;
 			B8(dev, DEV_NEWDATA) = 1;
 		}
 		return r;
 	}
+#endif
 	if (flag || !buf || len < 10 || !is_ds(dev) || !(c->enable & DS5K_EN_EXT) || !c->rx_ok)
 		return CALL4(c->orig_report, dev, buf, len, flag);
 
 	s = slot_of(c, dev, 1);
 	if (!s)
 		return CALL4(c->orig_report, dev, buf, len, flag);
+	if (!s->seen_tb)                     /* new connection */
+		trace(c, 'N', B8(dev, 0x20), (u16)B8(dev, DEV_UNREG) << 8 | B8(dev, 0x14), dev);
 	now = timebase();
 	s->seen_tb = now;
 
@@ -312,7 +345,7 @@ long ds5k_report(u64 dev, u8 *buf, u64 len, u64 flag, u64 base)
 
 	/* USB report 0x01 (64 bytes): the kernel decodes it with the USB
 	 * descriptor; keep the extras and pass it on unchanged */
-	if (buf[0] == 0x01 && len >= 64 && B8(dev, DEV_TRANSPORT) == 1) {
+	if (buf[0] == 0x01 && len >= 64) {
 		if (!s->usb) {
 			s->usb = 1;
 			s->pending = 1;
@@ -343,10 +376,7 @@ long ds5k_report(u64 dev, u8 *buf, u64 len, u64 flag, u64 base)
 			if (!s->pending)
 				s->ext = 1;
 		}
-		r = CALL4(c->orig_report, dev, buf, len, flag);
-		if (c->enable & DS5K_EN_MOTION)
-			B8(dev, DEV_NEWDATA) = 1;
-		return r;
+		return pass(c, dev, buf, len, flag);
 	}
 
 	if (buf[0] == 0x31 && len >= 64) {
@@ -363,12 +393,7 @@ long ds5k_report(u64 dev, u8 *buf, u64 len, u64 flag, u64 base)
 		update_port(c, s, dev);
 		if (s->pending && now - s->last_send_tb > SEND_GAP_MS * TB_PER_MS)
 			send_output(c, s, dev, 0);
-		r = CALL4(c->orig_report, dev, sh, 10, 0);
-		/* motion changes alone leave the decoded state equal, and the kernel
-		 * only flags new data on a change: flag it for every report */
-		if (c->enable & DS5K_EN_MOTION)
-			B8(dev, DEV_NEWDATA) = 1;
-		return r;
+		return pass(c, dev, sh, 10, 0);
 	}
 
 	if (buf[0] == 0x01 && !s->usb) {
@@ -379,13 +404,17 @@ long ds5k_report(u64 dev, u8 *buf, u64 len, u64 flag, u64 base)
 			send_output(c, s, dev, 1);
 		}
 	}
-	return CALL4(c->orig_report, dev, buf, len, flag);
+	return pass(c, dev, buf, len, flag);
 }
 
 long ds5k_ioctl(u64 dev, u64 cmd, u64 a, u64 b, u64 cc, u64 base)
 {
 	struct ds5k_ctx *c = ctx_of(base);
+#if DS5K_BRIDGE_BDADDR
 	int bridge = (c->enable & DS5K_EN_EXT) && is_bridge(dev);
+#else
+	const int bridge = 0;
+#endif
 
 	if (is_ds(dev) || bridge) {
 		u8 cap = bridge ? B8(dev, DEV_CAP70) & 3 : 0;
@@ -415,8 +444,11 @@ long ds5k_ioctl(u64 dev, u64 cmd, u64 a, u64 b, u64 cc, u64 base)
 		return 0;
 	}
 	/* battery (ioctl 4, one byte), DS3 format: 0..5, 0xEE charging,
-	 * 0xEF full; the kernel answers it only for Move-like pads */
-	if (cmd == 4 && a && b == 1 && bridge) {
+	 * 0xEF full; the kernel answers it only for Move-like pads. The status
+	 * byte comes with the long reports only (USB 0x01, BT 0x31): until the
+	 * first one no answer, as the kernel gives (a 0 there read as "battery
+	 * almost empty" right after connecting). */
+	if ((u8)cmd == 4 && a && b == 1 && bridge) {
 		struct ds5k_slot *s = slot_of(c, dev, 0);
 		if (!s || s->ext != 2)
 			return CALL5(c->orig_ioctl, dev, cmd, a, b, cc);
@@ -426,6 +458,8 @@ long ds5k_ioctl(u64 dev, u64 cmd, u64 a, u64 b, u64 cc, u64 base)
 	if ((u8)cmd == 4 && a && b == 1 && is_ds(dev)) {
 		struct ds5k_slot *s = slot_of(c, dev, 0);
 		u8 st, lv, v = 0;
+		if (s && !(s->usb | s->ext))
+			s = 0;
 		if (s) {
 			st = s->battery >> 4;
 			lv = s->battery & 0xF;
@@ -459,12 +493,13 @@ static u16 sensor(s32 raw, s32 div, int neg)
 	return (u16)v;
 }
 
-long ds5k_read(u64 dev, u8 *buf, u64 size, u64 base)
+/* both reads: the kernel builds the DS3 pad data, then pressure and motion
+ * are filled in (the system read, +0x40, serves VSH and its on-screen keyboard) */
+static long rd(struct ds5k_ctx *c, int sys, u64 dev, u8 *buf, u64 size, u64 flag)
 {
-	struct ds5k_ctx *c = ctx_of(base);
 	struct ds5k_slot *s;
-	long r = CALL3(c->orig_read, dev, buf, size);
 	u16 d1, d2;
+	long r = CALL4(sys ? c->orig_read40 : c->orig_read, dev, buf, size, flag);
 
 	c->n_read++;
 	if (r <= 0 || !buf || !is_ds(dev))
@@ -501,6 +536,16 @@ long ds5k_read(u64 dev, u8 *buf, u64 size, u64 base)
 	return r;
 }
 
+long ds5k_read(u64 dev, u8 *buf, u64 size, u64 base)
+{
+	return rd(ctx_of(base), 0, dev, buf, size, 0);
+}
+
+long ds5k_read40(u64 dev, u8 *buf, u64 size, u64 flag, u64 base)
+{
+	return rd(ctx_of(base), 1, dev, buf, size, flag);
+}
+
 /* Enlarge the BT HID receive buffer (see ds5k.h). All-or-nothing. */
 static int enlarge_rx(struct ds5k_ctx *c)
 {
@@ -530,6 +575,7 @@ long payload_entry(u64 base, u64 *stubs)
 		return -1;
 	if (U64(vt, DS5K_VT_REPORT) != DS5K_OPD_REPORT ||
 	    U64(vt, DS5K_VT_READ) != DS5K_OPD_READ ||
+	    U64(vt, DS5K_VT_READ40) != DS5K_OPD_READ40 ||
 	    U64(vt, DS5K_VT_IOCTL) != DS5K_OPD_IOCTL)
 		return -2;
 
@@ -537,6 +583,7 @@ long payload_entry(u64 base, u64 *stubs)
 	c->base = base;
 	c->orig_report = DS5K_OPD_REPORT;
 	c->orig_read = DS5K_OPD_READ;
+	c->orig_read40 = DS5K_OPD_READ40;
 	c->orig_ioctl = DS5K_OPD_IOCTL;
 	if (!c->enable)
 		c->enable = DS5K_EN_ALL;
@@ -551,9 +598,11 @@ long payload_entry(u64 base, u64 *stubs)
 	set_opd(c->opd_report, base + stubs[0]);
 	set_opd(c->opd_read, base + stubs[1]);
 	set_opd(c->opd_ioctl, base + stubs[2]);
+	set_opd(c->opd_read40, base + stubs[3]);
 	sync();
 	U64(vt, DS5K_VT_IOCTL) = (u64)c->opd_ioctl;
 	U64(vt, DS5K_VT_READ) = (u64)c->opd_read;
+	U64(vt, DS5K_VT_READ40) = (u64)c->opd_read40;
 	U64(vt, DS5K_VT_REPORT) = (u64)c->opd_report;
 	sync();
 	return 0;

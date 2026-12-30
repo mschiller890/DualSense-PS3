@@ -1,5 +1,5 @@
 # =============================================================================
-# DS45Pad Native v2 - Configuration File
+# DS45Pad Enhanced - Configuration File
 # Console path: /dev_hdd0/plugins/ds45pad/ds45pad.txt
 # =============================================================================
 
@@ -8,7 +8,7 @@ ENABLE = 1
 
 # Connection mode:
 #   NATIVE - the system drives the controller itself (one pad, port 1, PS
-#            button works; tested on Evilnat 4.93 CEX). Recommended.
+#            button works; 4.84 CEX). Recommended.
 #   AUTO / USB / BT - legacy virtual-pad modes
 MODE = NATIVE
 
@@ -18,30 +18,24 @@ MAX_PADS = 1
 # Polling interval in milliseconds
 POLL_MS = 10
 
-# Legacy PS policy (NATIVE uses native physical PS handling):
-# Keep the supplied value; no controller button combination is required.
+# PS button mode:
+# 1 = Direct physical PS button capture via USB HID
 PS_ONLY = 1
 
-# Legacy Bluetooth passthrough only (ignored in NATIVE mode):
-# NONE = no synthesized PS button / no button combination.
-BT_PS_COMBO = NONE
+# Bluetooth PS settings (automatically active when connected wirelessly):
+BT_PS_COMBO = SELECT_START
 BT_PS_CODE = -1
 BT_PS_MASK = 0
-# Safety guards: keep 0. INSERT_INTO_GAME enables syscall 573 (LDD insert into
-# game) which can prevent apps/games from loading; ALLOW_INSERT_COMBO enables
-# the legacy OPTIONS+CREATE+R3 service shortcut.
-ALLOW_INSERT_COMBO = 0
-INSERT_INTO_GAME = 0
+ALLOW_INSERT_COMBO = 1
+INSERT_INTO_GAME = 1
 
-# Keep optional legacy input diagnostics off. Boot logging remains enabled.
+# Diagnostics: KEEP AT 0! Setting to 1 enables diag_watch which steals input packets
 DIAG = 0
 
 # XMB On-Screen Notification on controller attach: 1 = Enabled, 0 = Disabled
 NOTIFY = 1
 
-# Legacy virtual-pad feature toggles (ignored in NATIVE mode: ds5k always
-# enables motion, rumble, pressure, player LEDs and lightbar). SPOOF_PAD_INFO
-# applies only to the optional in-game build.
+# Feature toggles
 RUMBLE = 0
 SIXAXIS = 0
 LIGHTBAR = 0

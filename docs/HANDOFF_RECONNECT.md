@@ -238,3 +238,49 @@ rollback records remain private under
 `build/paired-store-hardening-20261229/console-trial-20261229-172202/`.
 Preflight found a malformed legacy entry, but that is not proof of the earlier
 reconnect root cause. Do not silently rewrite the user's pairing metadata.
+
+
+## Local native motion candidate — 2026-12-29
+
+After reviewing the exact diff, the user chose original-controller-compatible
+motion. The reviewed kernel changes were applied with gyro Y (index 1) for
+DS3-compatible yaw. The candidate adds bounded Feature 05 requests over the
+verified control queue, named sign/gain/deadzone constants and motion tests.
+Existing IMU offsets and ID-less kernel motion-word offsets are retained.
+No VSH rebuild or context-layout change is involved. Host/sanitizer and
+standard/bridge payload checks pass; see [MOTION.md](MOTION.md).
+`build/motion-candidate-20261229/ps3/ds5k.bin` is the uninstalled bridge-enabled
+candidate. The console and local release binaries remain on the working build.
+No upload, reboot, commit or GitHub push was performed for this motion change.
+Physical orientation/gain and factory-calibration accuracy are not verified;
+Feature 05 is requested for mode switching, without applying its coefficients.
+
+
+The user subsequently authorized installing the motion candidate. It was
+uploaded at the existing ds5k path and read-back verified on 2026-12-29;
+SHA-256 `d534aa63d1d77d5549098faae9fde3be5741058aa54331588dab66570f32f7dd`.
+The prior working payload is backed up as
+`/dev_hdd0/plugins/ds45pad/ds5k.before-motion-20261229-180341.bin`.
+The working VSH, ds5p, settings and enabled boot entry were preserved.
+No reboot was issued; runtime validation remains pending the next boot.
+
+
+## Authorized XMB read-output diagnostic — 2026-12-29
+
+The user approved the reviewed patch and console upload. The diagnostic records
+the last original DualSense read return and last four motion words written by
+the read hook in unused RX-buffer tail, without changing context layout.
+Maintained source and regression assertions are updated. The rebuilt bridge
+binary matches the reviewed candidate, SHA-256
+`2c6d0d9bbd26b24cddb9857b3365980aaa792ba4c437550ba690575f4bb65880`.
+Code size 0x1944 < 0x1C00; binary size 8192. Host/reader tests, sanitizers and
+static packaging/TOC checks pass. No fresh full firmware-ELF check is claimed.
+
+The payload was uploaded at the existing ds5k.bin path on 192.168.0.20 with
+FTP read-back verification and a verified backup at
+`/dev_hdd0/plugins/ds45pad/ds5k.before-xmb-diag-20261229-182342.bin`.
+VSH, ds5p, settings and boot list were verified unchanged. No reboot was issued;
+new diagnostic runtime validation is pending the next boot. It is not a proven
+motion fix. Stable packaged release binaries remain unchanged. Review diff,
+private evidence and the install record are in
+`build/motion-xmb-diagnostic-20261229/`.

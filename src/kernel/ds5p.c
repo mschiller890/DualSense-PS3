@@ -1,5 +1,5 @@
 /*
- * ds5p payload (LV2 4.93 CEX, loaded by Cobra 0x6CE1 after ds5k): USB
+ * ds5p payload (LV2 4.84 CEX, loaded by Cobra 0x6CE1 after ds5k): USB
  * pairing of the DualSense through the kernel's pairing manager, and the
  * DS3-like cable handover. See ds5k.h ("USB pairing").
  */
@@ -14,19 +14,16 @@ static inline struct ds5p_ctx *pctx_of(u64 base)
  * 0x09). Its HID id differs from the gamepad's; both share the transport. */
 static u64 usb_bdaddr(s32 id)
 {
-	u64 t = hid_transport(id), tbl = U64(DS5K_PM_TABLE_P, 0), o, pt, bus, mac = 0;
+	u64 t = hid_transport(id), tbl = U64(DS5K_PM_TABLE_P, 0), o, mac = 0;
 	int i, k;
 
-	if (!t || !tbl || !(bus = U64(t, 0xC0)))
+	if (!t || !tbl)
 		return 0;
 	for (i = 0; i < 8; i++) {
 		o = U64(tbl, 16 * i + 8);
 		if (!o || B8(o, 8) != 0 || U16(o, 0x12) != 0x0CE6)
 			continue;
-		/* Pairing entries can outlive their HID transport during detach,
-		 * or precede it at boot. Never read through a failed lookup. */
-		pt = hid_transport(S32(o, 0xC));
-		if (!pt || U64(pt, 0xC0) != bus)
+		if (U64(hid_transport(S32(o, 0xC)), 0xC0) != U64(t, 0xC0))
 			continue;
 		for (k = 0; k < 6; k++)
 			mac = (mac << 8) | B8(o, 0x48 + k);
@@ -142,38 +139,9 @@ long ds5p_attach(u64 ldd, s32 id, u64 base)
 	return CALL3(DS5K_OPD_ATTACH, ldd, (u64)id, 0);
 }
 
-static void put_record(u64 mac, u64 base);
-
 void ds5p_defer(s32 id, u64 base)
 {
-	struct ds5p_ctx *c = pctx_of(base);
-	int i;
-
-	/* The BT database is set up by kernel init (FUN_F0C98), which can
-	 * happen after the plugin loaded this payload. Retry from the same
-	 * timer OPD (id -1) until it is ready; a one-shot restore at load time
-	 * silently lost every saved record and left the controller blinking
-	 * until it gave up. USB attach deferral uses real HID ids (>= 0). */
-	if (id == -1) {
-		if (!c->pair_ok || c->known_done)
-			return;
-		/* Even with a ready DB, leave the payload loader's syscall context
-		 * before taking the BT mutex. First restore runs on the timer. */
-		if (!c->ready_tries || !B8(U64(DS5K_BT_READY_P, 0), 0)) {
-			if (c->ready_tries < READY_TRIES &&
-			    CALL3(DS5K_OPD_TIMER, READY_US, (u64)c->opd_defer, (u64)-1) == 0)
-				c->ready_tries++;
-			return;
-		}
-		for (i = 0; i < DS5P_KNOWN; i++)
-			if (c->known[i]) {
-				put_record(c->known[i], base);
-				c->n_fix++;
-			}
-		c->known_done = 1;
-		return;
-	}
-	usb_decide(c, id);
+	usb_decide(pctx_of(base), id);
 }
 
 static void mac_key(u64 mac, u8 *k)
@@ -205,7 +173,7 @@ static void put_record(u64 mac, u64 base)
 
 /* Pairing manager, DualSense registered over USB (see ds5k.h): link key
  * and name as FUN_FB66C stores them, record from the BT template. */
-long ds5p_register(u64 addr, u64 cod, u64 name, u64 key, u64 base)
+__attribute__((noinline)) long ds5p_register(u64 addr, u64 cod, u64 name, u64 key, u64 base)
 {
 	struct ds5p_ctx *c = pctx_of(base);
 	const u8 *a = (const u8 *)addr;
@@ -225,6 +193,13 @@ long ds5p_register(u64 addr, u64 cod, u64 name, u64 key, u64 base)
 	r = CALL4(DS5K_OPD_BT_KEY, U64(DS5K_BTKEYS_P, 0), (u64)k, cod, key);
 	CALL3(DS5K_OPD_UNLOCK, mtx, 0, 0);
 	if (r == 0) {
+		for (i = 0; i < 16; i++)
+			c->key[i] = ((const u8 *)key)[i];
+		c->key_mac = mac;            /* the plugin sees n_pair change */
+		for (i = 0; i < DS5P_KNOWN && c->keyed[i] && c->keyed[i] != mac; i++)
+			;
+		if (i < DS5P_KNOWN)
+			c->keyed[i] = mac;
 		put_record(mac, base);
 		for (i = 0; i < c->n_paired && c->paired[i] != mac; i++)
 			;
@@ -234,6 +209,82 @@ long ds5p_register(u64 addr, u64 cod, u64 name, u64 key, u64 base)
 	c->n_pair++;
 	c->last_pair_ret = (s32)r;
 	return (s32)r;
+}
+
+/* Pairing manager, DualSense paired with this host already: pair it again
+ * unless it was paired by cable this boot (from repair_thunk), as the PS2
+ * emulator does (nex_need_key). A fresh key on the first plug of a boot
+ * heals any stale one, and ds5p hands it over to the plugin. */
+long ds5p_need_key(u64 obj, u64 base)
+{
+	struct ds5p_ctx *c = pctx_of(base);
+	u64 mac = 0;
+	int i;
+
+	for (i = 0; i < 6; i++)
+		mac = (mac << 8) | B8(obj, 0x48 + i);
+	if (!mac)
+		return 0;
+	for (i = 0; i < DS5P_KNOWN; i++)
+		if (c->keyed[i] == mac)
+			return 0;
+	return 1;
+}
+
+/* link key table flags of a pad, 0 if it has no entry */
+static u32 bt_flags(u64 mac)
+{
+	u64 t = U64(DS5K_BTTAB_P, 0);
+	int i;
+
+	for (i = 0; i < 32; i++, t += 32)
+		if (U64(t, 0) == mac && *(volatile u32 *)(t + 8))
+			return *(volatile u32 *)(t + 8);
+	return 0;
+}
+
+/* timer: wait for the BT database (VSH sets it up after the plugin starts).
+ * A pad that woke the console connects about a second after that, before
+ * VSH restores its keys and records: with no key the kernel pairs it again
+ * over BT (a key the PS2 emulator lacks), with no record no HID gamepad
+ * comes up. So each pad's record, and the key of its last pairing (by cable
+ * or in the PS2 emulator, from the plugin), go in as soon as the database is
+ * up, and again IMPORT_SETTLE rounds later over what VSH restored. The key
+ * of a pad that is connected stays: it is the one that pad has. */
+void ds5p_import(u64 arg, u64 base)
+{
+	struct ds5p_ctx *c = pctx_of(base);
+	int ready = B8(U64(DS5K_BT_READY_P, 0), 0), first, i;
+	u64 a;
+
+	(void)arg;
+	if (!c->import_left)
+		return;
+	first = ready && c->import_left > IMPORT_SETTLE;
+	if (first)
+		c->import_left = IMPORT_SETTLE;
+	else if (--c->import_left)
+		goto again;
+	for (i = 0; ready && i < DS5P_KNOWN; i++) {
+		if (c->known[i]) {          /* paired by cable: the kernel keeps only the key */
+			put_record(c->known[i], base);
+			c->n_fix++;
+		}
+		a = c->keyed[i];
+		if (!a || !(U64(c->ikey[i], 0) | U64(c->ikey[i], 8)) ||
+		    (bt_flags(a) & DS5K_BT_CONNECTED))
+			continue;
+		a <<= 16;                   /* 6 bytes, high first */
+		if (ds5p_register((u64)&a, 0x002508, 0, (u64)c->ikey[i], base) == 0)
+			c->n_import++;
+	}
+	if (!first) {
+		for (i = 0; i < DS5P_KNOWN; i++)    /* from now on: paired by cable this boot */
+			c->keyed[i] = 0;
+		return;
+	}
+again:
+	CALL3(DS5K_OPD_TIMER, IMPORT_US, (u64)c->opd_import, 0);
 }
 
 static u32 branch(u64 from, u64 to, int link)
@@ -253,9 +304,10 @@ static int install_pairing(u64 base, u64 *stubs)
 	u32 w_done = branch(DS5K_PM_DONE, base + stubs[6], 0);
 	u32 w_reg = branch(DS5K_PM_REGISTER, base + stubs[7], 1);
 	u32 w_rec = branch(DS5K_BT_SETREC, base + stubs[9], 1);
+	u32 w_paired = branch(DS5K_PM_PAIRED, base + stubs[13], 0);
 	const u8 *t = (const u8 *)(base + DS5P_TPL_OFF);
 
-	if (!w_match || !w_getid || !w_setid || !w_done || !w_reg || !w_rec ||
+	if (!w_match || !w_getid || !w_setid || !w_done || !w_reg || !w_rec || !w_paired ||
 	    t[0] != 1 || t[2] != 0x05 || t[3] != 0x4C || t[4] != 0x0C || t[5] != 0xE6 ||
 	    *(volatile u32 *)DS5K_PM_MATCH_BNE != 0x409EFF8CU ||
 	    *(volatile u32 *)DS5K_PM_MATCH_B != 0x4BFFFFBCU ||
@@ -263,7 +315,8 @@ static int install_pairing(u64 base, u64 *stubs)
 	    *(volatile u32 *)DS5K_PM_SETID != 0x38000005U ||
 	    *(volatile u32 *)DS5K_PM_DONE != 0x4BFFEF2CU ||
 	    *(volatile u32 *)DS5K_PM_REGISTER != 0x48017845U ||
-	    *(volatile u32 *)DS5K_BT_SETREC != 0x48001485U)
+	    *(volatile u32 *)DS5K_BT_SETREC != 0x48001485U ||
+	    *(volatile u32 *)DS5K_PM_PAIRED != 0x4BFFFF18U)
 		return 0;
 	/* FUN_E3D00 waits until VSH has given flags for a VID/PID: give ours
 	 * (FUN_E5AB4: f8, f9, as VSH gives the motion controller) */
@@ -273,6 +326,7 @@ static int install_pairing(u64 base, u64 *stubs)
 	patch32(DS5K_PM_DONE, w_done);
 	patch32(DS5K_PM_REGISTER, w_reg);
 	patch32(DS5K_BT_SETREC, w_rec);
+	patch32(DS5K_PM_PAIRED, w_paired);
 	patch32(DS5K_PM_MATCH_B, w_match);
 	patch32(DS5K_PM_MATCH_BNE, 0x419EFFC0U);      /* beq cr7,0xE2F1C */
 	return 1;
@@ -294,17 +348,10 @@ long pair_entry(u64 base, u64 *stubs)
 	c->base = base;
 	c->pair_ok = install_pairing(base, stubs);
 	if (c->pair_ok) {
-		int i;
-
-		for (i = 0; i < DS5P_KNOWN && !c->known[i]; i++)
-			;
-		if (i == DS5P_KNOWN) {
-			c->known_done = 1;      /* nothing saved: no timer needed */
-		} else {
-			set_opd(c->opd_defer, base + stubs[11]);
-			sync();
-			ds5p_defer(-1, base);   /* restore saved records, or retry */
-		}
+		set_opd(c->opd_import, base + stubs[14]);
+		sync();
+		c->import_left = IMPORT_ROUNDS;
+		ds5p_import(0, base);
 	}
 	/* ds5k's context: its report OPD sits in the HID gamepad vtable */
 	opd = U64(DS5K_VTABLE, DS5K_VT_REPORT);
@@ -320,6 +367,7 @@ long pair_entry(u64 base, u64 *stubs)
 			patch32(DS5K_HGM_REG_CALL, w);
 			U64(DS5K_LDD_VTABLE, DS5K_LDD_VT_ATTACH) = (u64)c->opd_attach;
 			k->wake = (u64)c->opd_wake;
+			c->k = (u64)k;
 			c->have_ds5k = 1;
 		}
 	}

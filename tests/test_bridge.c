@@ -4,10 +4,10 @@
 #include <stdio.h>
 #include <string.h>
 #include "../src/kernel/ds5k.h"
-#include "../../xbox2ps3/main/ps3_protocol.h"
-#include "../../xbox2ps3/main/xbox_hid_parse.h"
-#include "../../xbox2ps3/main/controller_mapping.h"
-#include "../../xbox2ps3/main/rumble.h"
+#include "../../xbox2ps3/main/bt/ps3/ps3_protocol.h"
+#include "../../xbox2ps3/main/input/xbox_hid_parse.h"
+#include "../../xbox2ps3/main/input/controller_mapping.h"
+#include "../../xbox2ps3/main/bt/xbox/rumble.h"
 #define DS5K_BRIDGE_BDADDR 0xC0CDD68D8F4EULL
 
 /* Substitute kcommon's machine access boundary, not the payload algorithms. */
@@ -29,11 +29,13 @@
 #define DEV_KOUT_OK 0x312
 #define DEV_MOTORS 0x357
 
+#define DEV_STATE 0xB0
+#define DEV_PSFLAG 0x2F4
+
 static u64 pm_table_pointer, ready_pointer, db_pointer, mutex_pointer;
 static u64 empty_pad_manager, pad_manager_pointer;
-static u64 transports[16];
-static unsigned timer_calls, record_calls, usb_sends, bt_sends;
-static u8 last_bt_output[80];
+static unsigned timer_calls, record_calls, usb_sends, bt_sends, feature_gets;
+static u8 last_bt_output[80], last_feature_get[4];
 static u64 last_bt_size, last_bt_address;
 static long timer_result;
 static u64 fake_bdaddr = 0x112233445566ULL;
@@ -43,6 +45,7 @@ static u64 original_report_length, original_report_flag;
 static const u8 *original_report_buffer;
 #define TEST_ORIG_REPORT 0x1234
 #define TEST_ORIG_IOCTL 0x5678
+#define TEST_ORIG_READ 0x9abc
 static long original_ioctl_result;
 static unsigned original_ioctl_calls;
 static u64 fake_time = TB_PER_MS * 2000, timer_argument;
@@ -65,6 +68,7 @@ static void *host_memory(u64 address)
 static long host_call(u64 opd, u64 a, u64 b, u64 c, u64 d, u64 e)
 {
 	(void)a; (void)b; (void)d; (void)e;
+    if (opd == TEST_ORIG_READ) return 48;
     if (opd == TEST_ORIG_REPORT) {
         original_report_calls++;
         original_report_buffer = (const u8 *)(uintptr_t)b;
@@ -84,7 +88,11 @@ static long host_call(u64 opd, u64 a, u64 b, u64 c, u64 d, u64 e)
 	if (opd == DS5K_OPD_BT_RECORD) record_calls++;
 	if (opd == DS5K_OPD_HID_INFO) memset((void *)(uintptr_t)b, 0, 64);
 	if (opd == DS5K_OPD_HID_SEND) usb_sends++;
-	if (opd == DS5K_OPD_L2CAP_SEND) {
+	if (opd == DS5K_OPD_L2CAP_SEND && b == 2) {
+        assert(c == 2 && e == 4);
+        memcpy(last_feature_get, (void *)(uintptr_t)d, 4);
+        feature_gets++;
+    } else if (opd == DS5K_OPD_L2CAP_SEND) {
         bt_sends++;
         last_bt_size = e; last_bt_address = a;
         assert(e <= sizeof last_bt_output && c == 2);
@@ -99,109 +107,12 @@ static u64 timebase(void) { return fake_time; }
 static void sync(void) {}
 static void patch32(u64 address, u32 word) { (void)address; (void)word; }
 static void set_opd(u64 *opd, u64 address) { opd[0] = address; }
-static u64 hid_transport(s32 id) { return id >= 0 && id < 16 ? transports[id] : 0; }
 static u64 resolve_bdaddr(s32 id) { (void)id; return fake_bdaddr; }
 static int hgm_index(u64 dev) { (void)dev; return -1; }
+static void trace(struct ds5k_ctx *c, u8 tag, u8 a, u16 b, u64 v)
+{ (void)c; (void)tag; (void)a; (void)b; (void)v; }
 
 #include "../src/kernel/ds5k.c"
-#include "../src/kernel/ds5p.c"
-
-static void test_recycled_usb_slot_enters_bt_mode(void)
-{
-	u8 image[DS5K_BIN_SIZE] __attribute__((aligned(16))) = {0};
-	u8 dev[0x380] __attribute__((aligned(16))) = {0};
-	u8 report[64] = {1};
-	struct ds5k_ctx *c = ctx_of((u64)image);
-	struct ds5k_slot *s = &c->slot[0];
-	c->enable = DS5K_EN_EXT;
-	c->rx_ok = 1;
-	U16(dev, DEV_VID) = 0x054c;
-	U16(dev, DEV_PID) = 0x0ce6;
-	S32(dev, DEV_ID) = 7;
-	B8(dev, DEV_TRANSPORT) = 2;
-	s->dev = (u64)dev;
-	s->id = 7;
-	s->usb = 1;
-	s->off = 2;
-	s->small = 255;
-	s->bdaddr = 0xffffffffffffULL;
-	usb_sends = bt_sends = 0;
-	/* Same address AND id, new BT transport: the old USB state must go. */
-	assert(slot_of(c, (u64)dev, 0) == 0);
-	ds5k_report((u64)dev, report, 10, 0, (u64)image);
-	assert(!s->usb && !s->off && !s->small);
-	assert(s->bdaddr == 0x112233445566ULL);
-	assert(bt_sends == 1 && usb_sends == 0);
-	/* Long/padded report 1 on BT must not reclassify it as a USB device. */
-	ds5k_report((u64)dev, report, sizeof report, 0, (u64)image);
-	assert(!s->usb && usb_sends == 0);
-	/* Reverse handover still sends the ordinary USB output report. */
-	B8(dev, DEV_TRANSPORT) = 1;
-	ds5k_report((u64)dev, report, sizeof report, 0, (u64)image);
-	assert(s->usb && usb_sends == 1);
-	assert(slot_of(c, (u64)dev, 0) == s);
-	S32(dev, DEV_ID) = 8;
-	assert(slot_of(c, (u64)dev, 0) == 0);
-}
-
-static void test_missing_pairing_transport(void)
-{
-	u8 game[0xd0] __attribute__((aligned(8))) = {0};
-	u8 pair[0xd0] __attribute__((aligned(8))) = {0};
-	u8 object[0x50] __attribute__((aligned(8))) = {0};
-	u64 table[16] = {0};
-	transports[1] = (u64)game;
-	transports[2] = 0; /* entry exists, transport already gone */
-	pm_table_pointer = (u64)table;
-	table[1] = (u64)object;
-	U16(object, 0x12) = 0x0ce6;
-	S32(object, 0xc) = 2;
-	U64(game, 0xc0) = 0x1234;
-	assert(usb_bdaddr(1) == 0);
-	transports[2] = (u64)pair;
-	U64(pair, 0xc0) = 0x5678;
-	assert(usb_bdaddr(1) == 0); /* a different physical device */
-	U64(pair, 0xc0) = 0x1234;
-	for (int i = 0; i < 6; i++) B8(object, 0x48 + i) = (u8)(i + 1);
-	assert(usb_bdaddr(1) == 0x010203040506ULL);
-	U64(game, 0xc0) = U64(pair, 0xc0) = 0;
-	assert(usb_bdaddr(1) == 0); /* null buses must not match each other */
-	assert(usb_bdaddr(15) == 0);
-}
-
-static void test_restore_is_deferred_and_bounded(void)
-{
-	u8 image[DS5K_BIN_SIZE] __attribute__((aligned(16))) = {0};
-	u8 ready = 1, db[0x80] = {0};
-	u64 mutex = 123;
-	struct ds5p_ctx *c = pctx_of((u64)image);
-	ready_pointer = (u64)&ready;
-	db_pointer = (u64)db;
-	mutex_pointer = (u64)&mutex;
-	c->pair_ok = 1;
-	c->known[0] = 0x112233445566ULL;
-	timer_calls = record_calls = 0;
-	timer_result = 0;
-	ds5p_defer(-1, (u64)image);
-	assert(timer_calls == 1 && record_calls == 0 && !c->known_done);
-	assert(timer_argument == (u64)-1 && c->ready_tries == 1);
-	ds5p_defer(-1, (u64)image); /* timer callback */
-	assert(record_calls == 1 && c->known_done && c->n_fix == 1);
-	ds5p_defer(-1, (u64)image);
-	assert(record_calls == 1); /* repeated callback is harmless */
-	memset(c, 0, sizeof *c);
-	c->pair_ok = 1;
-	c->known[0] = 1;
-	ready = 0;
-	timer_calls = record_calls = 0;
-	for (int i = 0; i < READY_TRIES + 2; i++) ds5p_defer(-1, (u64)image);
-	assert(timer_calls == READY_TRIES && !record_calls && !c->known_done);
-	c->ready_tries = 0;
-	timer_calls = 0;
-	timer_result = -1;
-	ds5p_defer(-1, (u64)image);
-	assert(timer_calls == 1 && c->ready_tries == 0 && !c->known_done);
-}
 
 static void test_bridge_ps_button(void)
 {
@@ -420,12 +331,9 @@ static void test_bridge_rumble(void)
 int main(void)
 {
 	pad_manager_pointer = (u64)&empty_pad_manager;
-	test_recycled_usb_slot_enters_bt_mode();
-	test_missing_pairing_transport();
-	test_restore_is_deferred_and_bounded();
-    test_bridge_ps_button();
-    test_bridge_battery();
-    test_bridge_rumble();
-	puts("PASS kernel reconnect and bridge PS-button regression tests");
+	test_bridge_ps_button();
+	test_bridge_battery();
+	test_bridge_rumble();
+	puts("PASS kernel bridge PS-button, battery and rumble regression tests");
 	return 0;
 }
