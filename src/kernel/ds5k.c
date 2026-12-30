@@ -233,13 +233,32 @@ static inline s16 le16(const u8 *p)
 }
 
 /* extras of a USB-layout input report (e = after the report id / BT header) */
-static void capture(struct ds5k_slot *s, const u8 *e)
+static void capture(struct ds5k_ctx *c, struct ds5k_slot *s, const u8 *e)
 {
 	s->l2 = e[4];
 	s->r2 = e[5];
 	s->gyro[0] = le16(e + 15); s->gyro[1] = le16(e + 17); s->gyro[2] = le16(e + 19);
 	s->acc[0]  = le16(e + 21); s->acc[1]  = le16(e + 23); s->acc[2]  = le16(e + 25);
 	s->battery = e[52];
+	if (c->touch_mode == DS5K_TOUCH_LSTICK) {
+		const u8 *p = e + 0x20;          /* first touch point */
+		int i = (int)(s - c->slot);
+
+		if (p[0] & 0x80) {
+			c->touch_on &= (u8)~(1U << i);
+		} else {
+			int x = p[1] | ((p[2] & 0x0F) << 8);
+			int y = (p[2] >> 4) | (p[3] << 4);
+
+			x = x * 255 / 1920;
+			y = y * 255 / 1000;
+			if (x > 255) x = 255;
+			if (y > 255) y = 255;
+			c->touch[i][0] = (u8)x;
+			c->touch[i][1] = (u8)y;
+			c->touch_on |= (u8)(1U << i);
+		}
+	}
 }
 
 static void update_port(struct ds5k_ctx *c, struct ds5k_slot *s, u64 dev)
@@ -350,7 +369,7 @@ long ds5k_report(u64 dev, u8 *buf, u64 len, u64 flag, u64 base)
 			s->usb = 1;
 			s->pending = 1;
 		}
-		capture(s, buf + 1);
+		capture(c, s, buf + 1);
 		/* off (PS menu, or plugged in while off): charge only, the lightbar
 		 * pulses orange like a DualSense on a charger; the PS button
 		 * registers the pad (ds5p's wake) */
@@ -387,7 +406,7 @@ long ds5k_report(u64 dev, u8 *buf, u64 len, u64 flag, u64 base)
 		sh[5] = e[7]; sh[6] = e[8];
 		sh[7] = (u8)((e[9] & 3) | (e[6] << 2));
 		sh[8] = e[4]; sh[9] = e[5];
-		capture(s, e);
+		capture(c, s, e);
 		c->n_conv++;
 		s->plug = e[53];
 		update_port(c, s, dev);
@@ -507,6 +526,14 @@ static long rd(struct ds5k_ctx *c, int sys, u64 dev, u8 *buf, u64 size, u64 flag
 	s = slot_of(c, dev, 0);
 	if (!s || !s->ext)
 		return r;
+
+	if (c->touch_mode == DS5K_TOUCH_LSTICK && r >= 0x10 && size >= 0x10) {
+		int i = (int)(s - c->slot);
+		if (c->touch_on & (u8)(1U << i)) {
+			U16(buf, 12) = c->touch[i][0];   /* left stick X */
+			U16(buf, 14) = c->touch[i][1];   /* left stick Y */
+		}
+	}
 
 	if ((c->enable & DS5K_EN_PRESS) && r >= 0x28 && size >= 0x28) {
 		d1 = U16(buf, 4);

@@ -328,12 +328,91 @@ static void test_bridge_rumble(void)
     assert(bt_sends == 2 && !usb_sends);
 }
 
+static void put_touch(u8 *p, int active, unsigned x, unsigned y)
+{
+    p[0] = (u8)(active ? 0 : 0x80);
+    p[1] = (u8)x;
+    p[2] = (u8)(((x >> 8) & 0x0F) | ((y & 0x0F) << 4));
+    p[3] = (u8)(y >> 4);
+}
+
+static void test_ds5k_touchpad_lstick(void)
+{
+    u8 image[DS5K_BIN_SIZE] __attribute__((aligned(16))) = {0};
+    u8 dev[0x380] __attribute__((aligned(16))) = {0};
+    u8 report[78] = {0}, rd[48];
+    struct ds5k_ctx *c = ctx_of((u64)image);
+    c->enable = DS5K_EN_EXT;
+    c->touch_mode = DS5K_TOUCH_LSTICK;
+    c->rx_ok = 1;
+    c->orig_report = TEST_ORIG_REPORT;
+    c->orig_read = TEST_ORIG_READ;
+    U16(dev, DEV_VID) = 0x054C;
+    U16(dev, DEV_PID) = 0x0CE6;
+    S32(dev, DEV_ID) = 7;
+    B8(dev, DEV_TRANSPORT) = 1;
+    original_report_result = 0;
+
+    memset(rd, 0, sizeof rd);
+    U16(rd, 8) = 0x22; U16(rd, 10) = 0x33;
+    U16(rd, 12) = 0x44; U16(rd, 14) = 0x55;
+    assert(ds5k_read((u64)dev, rd, sizeof rd, (u64)image) == 48);
+    assert(U16(rd, 12) == 0x44 && U16(rd, 14) == 0x55);
+
+    /* USB 0x01: touch at e+0x20, where e starts after the report id. */
+    report[0] = 0x01;
+    put_touch(report + 1 + 0x20, 1, 960, 500);
+    assert(ds5k_report((u64)dev, report, 64, 0, (u64)image) == 0);
+    memset(rd, 0, sizeof rd);
+    U16(rd, 8) = 0x22; U16(rd, 10) = 0x33;
+    U16(rd, 12) = 0x44; U16(rd, 14) = 0x55;
+    assert(ds5k_read((u64)dev, rd, sizeof rd, (u64)image) == 48);
+    assert(U16(rd, 12) == 127 && U16(rd, 14) == 127);
+    assert(U16(rd, 8) == 0x22 && U16(rd, 10) == 0x33);
+
+    /* Active at the top-left corner is (0,0), not the released stick value. */
+    put_touch(report + 1 + 0x20, 1, 0, 0);
+    ds5k_report((u64)dev, report, 64, 0, (u64)image);
+    memset(rd, 0, sizeof rd);
+    U16(rd, 12) = 0x44; U16(rd, 14) = 0x55;
+    ds5k_read((u64)dev, rd, sizeof rd, (u64)image);
+    assert(U16(rd, 12) == 0 && U16(rd, 14) == 0);
+
+    /* Lift: the physical left stick values come back untouched. */
+    put_touch(report + 1 + 0x20, 0, 960, 500);
+    ds5k_report((u64)dev, report, 64, 0, (u64)image);
+    memset(rd, 0, sizeof rd);
+    U16(rd, 12) = 0x44; U16(rd, 14) = 0x55;
+    ds5k_read((u64)dev, rd, sizeof rd, (u64)image);
+    assert(U16(rd, 12) == 0x44 && U16(rd, 14) == 0x55);
+
+    /* BT 0x31: the common layout starts two bytes in (id + sequence/tag). */
+    memset(report, 0, sizeof report);
+    report[0] = 0x31;
+    put_touch(report + 2 + 0x20, 1, 480, 500);
+    assert(ds5k_report((u64)dev, report, 78, 0, (u64)image) == 0);
+    memset(rd, 0, sizeof rd);
+    U16(rd, 12) = 0x44; U16(rd, 14) = 0x55;
+    ds5k_read((u64)dev, rd, sizeof rd, (u64)image);
+    assert(U16(rd, 12) == 63 && U16(rd, 14) == 127);
+
+    /* The mapping is opt-in via TOUCHPAD_MODE = LSTICK. */
+    c->touch_mode = DS5K_TOUCH_OFF;
+    put_touch(report + 2 + 0x20, 1, 480, 500);
+    ds5k_report((u64)dev, report, 78, 0, (u64)image);
+    memset(rd, 0, sizeof rd);
+    U16(rd, 12) = 0x44; U16(rd, 14) = 0x55;
+    ds5k_read((u64)dev, rd, sizeof rd, (u64)image);
+    assert(U16(rd, 12) == 0x44 && U16(rd, 14) == 0x55);
+}
+
 int main(void)
 {
 	pad_manager_pointer = (u64)&empty_pad_manager;
 	test_bridge_ps_button();
 	test_bridge_battery();
 	test_bridge_rumble();
+	test_ds5k_touchpad_lstick();
 	puts("PASS kernel bridge PS-button, battery and rumble regression tests");
 	return 0;
 }

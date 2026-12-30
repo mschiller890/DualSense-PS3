@@ -281,6 +281,7 @@ typedef enum {
 	DS45_TOUCH_OFF = 0,
 	DS45_TOUCH_BUTTONS,   /* left/right halves act as two buttons */
 	DS45_TOUCH_RSTICK,    /* finger position drives right stick   */
+	DS45_TOUCH_LSTICK,    /* finger position drives left stick    */
 } ds45_touchmode_t;
 
 /* Substitute for the PS button when the transport cannot deliver a real one

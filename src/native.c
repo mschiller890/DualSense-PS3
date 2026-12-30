@@ -294,6 +294,7 @@ void native_load_kernel(void)
 		ds45_boot_mark("ds5k_no_file");
 		return;
 	}
+	((struct ds5k_ctx *)(img + DS5K_CTX_OFF))->touch_mode = (uint8_t)g_cfg.touch_mode;
 	ds45_boot_mark("ds5k_load");
 	r = run_payload(img, sizeof img, &residence);
 	ds45_boot_mark_hex("ds5k_ret", (uint32_t)r);

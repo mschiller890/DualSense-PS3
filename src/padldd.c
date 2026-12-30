@@ -368,11 +368,20 @@ void ldd_translate(ds45_pad_t *pad, const ds45_state_t *st, uint16_t *button)
 	 * values are not what a PS3 game expects. */
 	sticks_transform(pad, st, &lx, &ly, &rx, &ry);
 
-	if (g_cfg.touch_mode == DS45_TOUCH_RSTICK && st->touch[0].active) {
+	if ((g_cfg.touch_mode == DS45_TOUCH_RSTICK ||
+	     g_cfg.touch_mode == DS45_TOUCH_LSTICK) && st->touch[0].active) {
 		/* Touchpad is 1920 wide; height differs between models but the
 		 * error is small enough that a single divisor reads fine. */
-		rx = (uint8_t)clamp((int)st->touch[0].x * 255 / 1920, 0, 255);
-		ry = (uint8_t)clamp((int)st->touch[0].y * 255 / 1000, 0, 255);
+		uint8_t tx = (uint8_t)clamp((int)st->touch[0].x * 255 / 1920, 0, 255);
+		uint8_t ty = (uint8_t)clamp((int)st->touch[0].y * 255 / 1000, 0, 255);
+
+		if (g_cfg.touch_mode == DS45_TOUCH_LSTICK) {
+			lx = tx;
+			ly = ty;
+		} else {
+			rx = tx;
+			ry = ty;
+		}
 	}
 
 	button[DS45_BTN_ANALOG_LEFT_X]  = lx;

@@ -14,7 +14,7 @@ CFLAGS := -O2 -fno-unroll-loops -fno-peel-loops -fno-tree-vectorize -fno-align-f
 all: ds5k.bin ds5p.bin ds4k.bin ds4p.bin nex.bin check
 
 ds5k.elf: start.S ds5k.c ds5k.h kcommon.h payload.ld
-	$(CC) $(CFLAGS) -T payload.ld -Wl,--no-dynamic-linker -o $@ start.S ds5k.c
+	$(CC) $(CFLAGS) -Os -T payload.ld -Wl,--no-dynamic-linker -o $@ start.S ds5k.c
 
 ds5p.elf: pstart.S ds5p.c ds5k.h kcommon.h payload.ld
 	$(CC) $(CFLAGS) -T payload.ld -Wl,--no-dynamic-linker -o $@ pstart.S ds5p.c

@@ -162,6 +162,7 @@ static void apply(ds45_config_t *c, const char *key, const char *val)
 	} else if (match(key, "TOUCHPAD_MODE")) {
 		if      (match(val, "BUTTONS")) c->touch_mode = DS45_TOUCH_BUTTONS;
 		else if (match(val, "RSTICK"))  c->touch_mode = DS45_TOUCH_RSTICK;
+		else if (match(val, "LSTICK"))  c->touch_mode = DS45_TOUCH_LSTICK;
 		else                            c->touch_mode = DS45_TOUCH_OFF;
 	} else if (match(key, "SIXAXIS")) {
 		if (parse_int(val, &n)) c->sixaxis = n;

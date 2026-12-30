@@ -186,7 +186,8 @@ struct ds5k_ctx {
 	s32 gyro_div;       /* raw gyro counts per DS3 unit */
 	u32 sign;           /* bit set = negate: 0 X, 1 Y, 2 Z, 3 G (default 0xB) */
 	u8  rumble_small;   /* motor value for the DS3 small motor "on" */
-	u8  pad0[3];
+	u8  touch_mode;     /* DS5K_TOUCH_*: touchpad mapping for NATIVE */
+	u8  pad0[2];
 	/* statistics, read with peek */
 	u32 n_report, n_conv, n_send, n_read;
 	s32 last_send_ret;
@@ -195,7 +196,9 @@ struct ds5k_ctx {
 	u64 wake;           /* OPD set by ds5p: wake(dev) registers a pad that is off */
 	struct ds5k_slot slot[DS5K_SLOTS];
 	u8  rxbuf[0x60] __attribute__((aligned(16)));
-	u8  ioseen[32];     /* ioctl numbers traced since the last new connection */
+	u8  touch[DS5K_SLOTS][2]; /* touchpad -> left stick bytes per slot */
+	u8  touch_on;            /* bit i: slot i has an active touch point */
+	u8  pad2[17];
 	struct ds5_trace tr;
 	u64 orig_read40;
 	u64 opd_read40[3];
@@ -285,6 +288,10 @@ struct ds4p_ctx {
 #define DS5K_EN_PRESS   8   /* report pressure values */
 #define DS5K_EN_LEDS    16  /* player LEDs, lightbar off */
 #define DS5K_EN_ALL     31
+
+/* ds5k_ctx.touch_mode; DS5K_TOUCH_LSTICK matches ds45_touchmode_t in the plugin */
+#define DS5K_TOUCH_OFF     0
+#define DS5K_TOUCH_LSTICK  3
 #endif
 
 #endif
